@@ -79,7 +79,7 @@ private data class Proposal(
 )
 
 /** Panelerna som kan ligga över kartan, en i taget. */
-private enum class Sheet { DESTINATION, IMPROBABILITY, SNACKS, SIGHTS, WRONG_QUESTION, PROTOCOL, HOME, ENCYCLOPEDIA, CONVOY, TRANSIT }
+private enum class Sheet { DESTINATION, IMPROBABILITY, SNACKS, SIGHTS, ROADS, WRONG_QUESTION, PROTOCOL, HOME, ENCYCLOPEDIA, CONVOY, TRANSIT }
 
 /**
  * Huvudskärmen. Uppifrån och ned: sanningsremsan (sant, turkost), kartan, och ovanpå kartan
@@ -319,6 +319,8 @@ fun GuideScreen(graph: AppGraph, map: MapController, onRequestLocation: () -> Un
                         if (!busy) PillButton("Encyklopedi") { sheet = Sheet.ENCYCLOPEDIA }
                         // Kollektivtrafiken hämtas från Trafiklab över nätet, bara när den här knappen används.
                         PillButton("Kollektivtrafik") { sheet = Sheet.TRANSIT }
+                        // Vägläget hämtas från Trafikverket över nätet, bara när knappen används.
+                        PillButton("Vägläget") { sheet = Sheet.ROADS }
                     }
                 }
             } else {
@@ -369,6 +371,7 @@ fun GuideScreen(graph: AppGraph, map: MapController, onRequestLocation: () -> Un
             },
             onDismiss = { sheet = null },
         )
+        Sheet.ROADS -> RoadDialog(graph = graph, origin = origin(), onDismiss = { sheet = null })
         Sheet.WRONG_QUESTION -> WrongQuestionDialog(guidance, onDismiss = { sheet = null })
         Sheet.PROTOCOL -> ProtocolDialog(
             view = protocol, savedCount = remember(protocol) { graph.protocols.saved().size }, directory = graph.protocols.path,

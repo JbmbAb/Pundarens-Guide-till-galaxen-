@@ -18,6 +18,8 @@ enum class Secret(val title: String, val source: String, val masked: Boolean = t
     CLAUDE("Claude", "nyckel från Claude Console"),
     RESROBOT("ResRobot v2.1", "nyckel från Trafiklab"),
     REALTIME("Trafiklab Realtime", "nyckel från Trafiklab"),
+    /** Trafikverkets öppna API för trafikinformation: händelser, väglag, vägväder och kameror. */
+    TRAFIKVERKET("Trafikverket", "nyckel till Trafikverkets öppna API"),
     /** Systemkontot i Geotorget, för Lantmäteriets visningstjänster. Användarnamnet är inte hemligt och visas medan det skrivs. */
     LM_USER("Lantmäteriet, användarnamn", "systemkonto i Geotorget", masked = false),
     LM_PASSWORD("Lantmäteriet, lösenord", "systemkonto i Geotorget"),

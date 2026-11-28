@@ -16,6 +16,11 @@ import se.pundaren.guide.online.SightKind
 import se.pundaren.guide.online.WikiSummary
 import se.pundaren.guide.online.Wikipedia
 import se.pundaren.guide.online.ResRobot
+import se.pundaren.guide.online.RoadCamera
+import se.pundaren.guide.online.RoadEvent
+import se.pundaren.guide.online.RoadState
+import se.pundaren.guide.online.RoadWeather
+import se.pundaren.guide.online.Trafikverket
 import se.pundaren.guide.online.TrafiklabRealtime
 import se.pundaren.guide.online.TransitPlace
 import se.pundaren.guide.online.TransitStop
@@ -30,6 +35,9 @@ sealed interface Fetched<out T> {
 
 data class TripSearch(val from: String, val to: String, val trips: List<TransitTrip>)
 data class DepartureBoard(val stop: TransitStop, val departures: List<Departure>)
+
+/** Vägläget nära en punkt. [missing] namnger de delar som Trafikverket inte svarade på. */
+data class RoadReport(val events: List<RoadEvent>, val states: List<RoadState>, val weather: List<RoadWeather>, val cameras: List<RoadCamera>, val missing: List<String>)
 
 /**
  * De frivilliga nättjänsterna: Trafiklab och Claude. Allt här körs på en bakgrundstråd och bara när
@@ -154,6 +162,43 @@ class OnlineServices(
                 },
             )
         }
+    }
+
+    /**
+     * Vägläget från Trafikverket inom [radiusMeters] från en punkt. De fyra delarna frågas var för sig:
+     * svarar en av dem inte kommer de andra ändå, och den som saknas namnges.
+     */
+    suspend fun roadReport(at: GeoPoint, radiusMeters: Int): Fetched<RoadReport> = withContext(Dispatchers.IO) {
+        val key = secrets.get(Secret.TRAFIKVERKET) ?: return@withContext Fetched.Failed(missing(Secret.TRAFIKVERKET))
+        val api = Trafikverket(key, http)
+        val missing = mutableListOf<String>()
+        var refused = 0
+        var silent = 0
+        fun <T> part(name: String, call: () -> List<T>): List<T> = try {
+            call()
+        } catch (e: OnlineException) {
+            log("VÄGLÄGET $name fel ${e.status}")
+            missing += name
+            if (e.status == 401 || e.status == 403) refused++
+            if (e.status == 0) silent++
+            emptyList()
+        }
+        val events = part("händelser") { api.events(at.lat, at.lon, radiusMeters) }
+        val states = part("väglag") { api.roadStates(at.lat, at.lon, radiusMeters) }
+        // Vägväder och kameror är bara intressanta nära: de närmaste räcker, hur stort området än är.
+        val weather = part("vägväder") { api.weather(at.lat, at.lon, maxOf(radiusMeters, 60_000)) }
+        val cameras = part("kameror") { api.cameras(at.lat, at.lon, maxOf(radiusMeters, 60_000)) }
+        if (missing.size == 4) {
+            return@withContext Fetched.Failed(
+                when {
+                    refused == 4 -> "Trafikverket godtog inte nyckeln. Kontrollera den under Reglage."
+                    silent == 4 -> "Ingen kontakt med Trafikverket. Kontrollera nätet och försök igen."
+                    else -> "Trafikverket svarade inte på någon av frågorna."
+                },
+            )
+        }
+        log("VÄGLÄGET ${events.size} händelser, ${states.size} väglag, ${weather.size} stationer, ${cameras.size} kameror")
+        Fetched.Ok(RoadReport(events, states, weather, cameras, missing))
     }
 
     /**
