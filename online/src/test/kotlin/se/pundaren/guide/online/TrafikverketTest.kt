@@ -75,6 +75,30 @@ class TrafikverketTest {
         assertTrue(Trafikverket("K", Canned("""{"RESPONSE":{"RESULT":[{}]}}""")).events(61.0, 14.0, 1000).isEmpty())
     }
 
+    @Test fun `dubbla meddelanden slås ihop, skräptecken tas bort och det värsta kommer först`() {
+        val events = Trafikverket("K", Canned("""{"RESPONSE":{"RESULT":[{"Situation":[
+            {"Deviation":[
+              {"MessageType":"Trafikmeddelande","Message":"Kabelarbete i mark. / ","LocationDescriptor":"Väg 991 från A till B","RoadNumber":"Väg 991","SeverityText":"Liten påverkan"},
+              {"MessageType":"Vägarbete","Message":"Kabelarbete i mark. / ","LocationDescriptor":"Väg 991 från A till B","SeverityText":"Liten påverkan"}]},
+            {"Deviation":[{"MessageType":"Trafikmeddelande","RoadNumber":"Väg 938"}]},
+            {"Deviation":[{"MessageType":"Olycka","Message":"Vägen avstängd.","LocationDescriptor":"E45 vid Orsa","SeverityText":"Mycket stor påverkan"}]}
+        ]}]}}""")).events(61.0, 14.5, 50_000)
+        assertEquals(listOf("Olycka", "Vägarbete"), events.map { it.type })
+        assertTrue(events[0].major)
+        assertFalse(events[1].major)
+        assertEquals("Kabelarbete i mark.", events[1].message)
+        assertEquals("den egentliga typen ärver vägnumret från dubbletten", "Väg 991", events[1].road)
+        assertEquals("Lednings/telearbete, arbetsfordon på vägen.", Trafikverket.tidy("Lednings/telearbete, arbetsfordon på vägen.. /  / "))
+        assertNull(Trafikverket.tidy(" / "))
+
+        val states = Trafikverket("K", Canned("""{"RESPONSE":{"RESULT":[{"RoadCondition":[
+            {"RoadNumber":"Väg 70","ConditionText":"Normalt","Measure":["Förebyggande halkbekämpning"]},
+            {"RoadNumber":"Väg 1025","ConditionText":"Is- och snövägbana"},
+            {"RoadNumber":"E 45","ConditionText":"Besvärligt (risk för)","Warning":["Risk för halka"]}
+        ]}]}}""")).roadStates(61.0, 14.5, 50_000)
+        assertEquals(listOf("E 45", "Väg 1025", "Väg 70"), states.map { it.road })
+    }
+
     @Test fun `nyckeln skrivs säkert i frågan, och ett oläsligt svar ger ett fel utan nyckel`() {
         assertEquals("a&amp;b&quot;c&lt;d&gt;", Trafikverket.xml("a&b\"c<d>"))
         assertEquals(61.12 to 14.62, Trafikverket.point("POINT (14.62 61.12)"))

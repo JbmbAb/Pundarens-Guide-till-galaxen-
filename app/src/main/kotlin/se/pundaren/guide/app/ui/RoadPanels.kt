@@ -83,14 +83,21 @@ fun RoadDialog(graph: AppGraph, origin: Origin?, onDismiss: () -> Unit) {
         failure?.let { Text(it, color = GuideColors.Error, fontSize = 15.sp) }
         report?.let { r ->
             Column(Modifier.heightIn(max = 640.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Section("Händelser", if (r.events.isEmpty()) "Inga händelser inom $km km." else null)
-                r.events.forEach { EventRow(it) }
+                // Det som stoppar en resa står överst. Kabelarbeten och annat smått kommer sist.
+                val major = r.events.filter { it.major }
+                val minor = r.events.filterNot { it.major }
+                if (major.isNotEmpty()) {
+                    Section("Stor påverkan", null)
+                    major.forEach { EventRow(it) }
+                }
                 Section("Väglag", if (r.states.isEmpty()) "Inga väglagsuppgifter inom $km km." else null)
-                r.states.forEach { StateRow(it) }
+                Limited(r.states, 5) { StateRow(it) }
                 Section("Vägväder", if (r.weather.isEmpty()) "Ingen vägväderstation inom $km km." else null)
                 r.weather.forEach { Text(weatherText(it), color = GuideColors.OnSurface, fontSize = 15.sp) }
                 Section("Kameror", if (r.cameras.isEmpty()) "Ingen vägkamera inom $km km." else "Tryck på en kamera för senaste bilden.")
-                r.cameras.forEach { CameraRow(graph, it) }
+                Limited(r.cameras, 4) { CameraRow(graph, it) }
+                Section(if (major.isEmpty()) "Händelser" else "Övriga händelser", if (r.events.isEmpty()) "Inga händelser inom $km km." else null)
+                Limited(minor, 4) { EventRow(it) }
                 if (r.missing.isNotEmpty()) Text("Svarade inte: ${r.missing.joinToString(", ")}.", color = GuideColors.Error, fontSize = 13.sp)
             }
         }
@@ -102,6 +109,14 @@ fun RoadDialog(graph: AppGraph, origin: Origin?, onDismiss: () -> Unit) {
 private fun Section(title: String, note: String?) {
     Text(title, color = GuideColors.Truth, fontSize = 17.sp, fontWeight = FontWeight.Bold)
     note?.let { Text(it, color = GuideColors.OnSurfaceVariant, fontSize = 14.sp) }
+}
+
+/** De första raderna, och en knapp för resten, så att en lång lista inte gömmer det som står under. */
+@Composable
+private fun <T> Limited(items: List<T>, first: Int, row: @Composable (T) -> Unit) {
+    var all by remember(items) { mutableStateOf(false) }
+    (if (all) items else items.take(first)).forEach { row(it) }
+    if (!all && items.size > first) PillButton("Visa alla ${items.size}") { all = true }
 }
 
 @Composable

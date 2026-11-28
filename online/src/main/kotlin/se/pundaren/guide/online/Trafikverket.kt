@@ -30,10 +30,17 @@ data class RoadEvent(
     val severity: String?,
     val lat: Double?,
     val lon: Double?,
-)
+) {
+    /** Stor eller mycket stor påverkan på trafiken: det man vill se först. */
+    val major: Boolean get() = severity?.contains("stor påverkan", ignoreCase = true) == true
+}
 
 /** Väglaget på en sträcka. */
-data class RoadState(val road: String?, val where: String?, val condition: String?, val warnings: List<String>, val causes: List<String>, val measures: List<String>)
+data class RoadState(val road: String?, val where: String?, val condition: String?, val warnings: List<String>, val causes: List<String>, val measures: List<String>) {
+    /** Varning eller besvärligt väglag. */
+    val troublesome: Boolean get() = warnings.isNotEmpty() || condition?.contains("besvärligt", ignoreCase = true) == true
+    val normal: Boolean get() = !troublesome && condition?.startsWith("Normalt", ignoreCase = true) == true
+}
 
 /** Senaste mätningen vid en vägväderstation. Värden som stationen inte lämnar är null. */
 data class RoadWeather(val name: String, val airCelsius: Double?, val surfaceCelsius: Double?, val windMetersPerSecond: Double?, val measuredAt: String?, val lat: Double?, val lon: Double?)
@@ -41,20 +48,39 @@ data class RoadWeather(val name: String, val airCelsius: Double?, val surfaceCel
 data class RoadCamera(val id: String, val name: String, val where: String?, val type: String?, val photoUrl: String?, val photoTime: String?, val lat: Double?, val lon: Double?)
 
 class Trafikverket(private val key: String, private val http: HttpPort) {
-    fun events(lat: Double, lon: Double, radiusMeters: Int, limit: Int = 30): List<RoadEvent> =
-        rows(ask("Situation", "Road.TrafficInfo", "1.6", limit, near("Deviation.Geometry.WGS84", lat, lon, radiusMeters)), "Situation")
+    fun events(lat: Double, lon: Double, radiusMeters: Int, limit: Int = 30): List<RoadEvent> {
+        val all = rows(ask("Situation", "Road.TrafficInfo", "1.6", limit, near("Deviation.Geometry.WGS84", lat, lon, radiusMeters)), "Situation")
             .flatMap { situation -> list(situation["Deviation"]) }
             .mapNotNull(::obj)
             .map { d ->
                 val at = point(text(obj(obj(d["Geometry"])?.get("Point"))?.get("WGS84")) ?: text(obj(d["Geometry"])?.get("WGS84")))
                 RoadEvent(
-                    type = text(d["MessageType"]) ?: "Trafikmeddelande",
-                    header = text(d["Header"]), message = text(d["Message"]), where = text(d["LocationDescriptor"]),
+                    type = text(d["MessageType"]) ?: GENERIC,
+                    header = text(d["Header"]), message = tidy(text(d["Message"])), where = text(d["LocationDescriptor"])?.trim(),
                     road = text(d["RoadNumber"]), severity = text(d["SeverityText"]), lat = at?.first, lon = at?.second,
                 )
             }
-            // Samma händelse ligger ofta som flera delar med samma text. En rad per händelse räcker.
-            .distinctBy { listOf(it.type, it.header, it.message, it.where) }
+            .filter { it.header != null || it.message != null || it.where != null }
+        // Samma händelse ligger ofta dubbelt: som flera delar med samma text, och en gång med sin egentliga
+        // typ och en gång som allmänt trafikmeddelande. En rad per händelse räcker, helst den med riktig typ.
+        val merged = LinkedHashMap<List<String?>, RoadEvent>()
+        for (event in all) {
+            val key = listOf(event.header, event.message, event.where)
+            val old = merged[key]
+            merged[key] = when {
+                old == null -> event
+                old.type == GENERIC && event.type != GENERIC -> event.fill(old)
+                else -> old.fill(event)
+            }
+        }
+        // Störst påverkan först. Inom samma påverkan gäller Trafikverkets ordning, närmast först.
+        return merged.values.sortedBy { e ->
+            val s = e.severity?.lowercase().orEmpty()
+            when { "mycket stor" in s -> 0; "stor" in s -> 1; "liten" in s -> 2; "ingen" in s -> 4; else -> 3 }
+        }
+    }
+
+    private fun RoadEvent.fill(other: RoadEvent) = copy(road = road ?: other.road, severity = severity ?: other.severity, lat = lat ?: other.lat, lon = lon ?: other.lon)
 
     fun roadStates(lat: Double, lon: Double, radiusMeters: Int, limit: Int = 20): List<RoadState> =
         rows(ask("RoadCondition", "Road.TrafficInfo", "1.3", limit, near("Geometry.WGS84", lat, lon, radiusMeters)), "RoadCondition").map { r ->
@@ -63,6 +89,8 @@ class Trafikverket(private val key: String, private val http: HttpPort) {
                 warnings = texts(r["Warning"]), causes = texts(r["Cause"]), measures = texts(r["Measure"]),
             )
         }.distinct()
+            // Det besvärliga först, det normala sist.
+            .sortedBy { if (it.troublesome) 0 else if (it.normal) 2 else 1 }
 
     fun weather(lat: Double, lon: Double, radiusMeters: Int, limit: Int = 4): List<RoadWeather> =
         rows(ask("WeatherMeasurepoint", "Road.WeatherInfo", "2.1", limit, near("Geometry.WGS84", lat, lon, radiusMeters)), "WeatherMeasurepoint").mapNotNull { r ->
@@ -102,7 +130,13 @@ class Trafikverket(private val key: String, private val http: HttpPort) {
 
     internal companion object {
         const val URL = "https://api.trafikinfo.trafikverket.se/v2/data.json"
+        const val GENERIC = "Trafikmeddelande"
         private val json = Json { ignoreUnknownKeys = true }
+
+        /** Trafikverkets meddelanden slutar ofta med lösa snedstreck och dubbla punkter. De tas bort. */
+        fun tidy(message: String?): String? =
+            message?.split(" / ")?.map { it.trim().trim('/').trim() }?.filter { it.isNotEmpty() }?.joinToString(" ")
+                ?.replace(Regex("(?<!\\.)\\.\\.(?!\\.)"), ".")?.takeIf { it.isNotBlank() }
 
         /** Träffar inom [radiusMeters] från punkten, närmast först. Punkten skrivs som longitud och latitud. */
         fun near(field: String, lat: Double, lon: Double, radiusMeters: Int): String =
