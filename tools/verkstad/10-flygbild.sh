@@ -29,11 +29,11 @@ for f in "$IN"/*.tif "$IN"/*.tiff; do [ -f "$f" ] && p "$f"; done > "$WORK/filer
 echo "Mosaik av $(wc -l < "$WORK/filer.txt") filer, högsta zoom $ZOOM"
 
 # Bara de tre färgbanden. En fil med infrarött eller alfa som fjärde band stör då inte.
-"${BIN}gdalbuildvrt" -q -b 1 -b 2 -b 3 -input_file_list "$WORK/filer.txt" "$WORK/mosaik.vrt"
+"${BIN}gdalbuildvrt" -q -resolution highest -b 1 -b 2 -b 3 -input_file_list "$WORK/filer.txt" "$WORK/mosaik.vrt"
 
 # Kartplattornas upplösning på vald zoomnivå, i projektionens egna meter.
 RES="$(awk -v z="$ZOOM" 'BEGIN { printf "%.12f", 156543.03392804097 / (2 ^ z) }')"
-"${BIN}gdalwarp" -q -of VRT -t_srs EPSG:3857 -tr "$RES" "$RES" -r bilinear -dstalpha "$WORK/mosaik.vrt" "$WORK/plattor.vrt"
+"${BIN}gdalwarp" -q -of VRT -t_srs EPSG:3857 -tr "$RES" "$RES" -r bilinear -dstalpha -multi -wo NUM_THREADS=ALL_CPUS "$WORK/mosaik.vrt" "$WORK/plattor.vrt"
 
 rm -f "$OUT"
 "${BIN}gdal_translate" -q -of MBTILES -co TILE_FORMAT=WEBP -co QUALITY=80 -co ZOOM_LEVEL_STRATEGY=LOWER \

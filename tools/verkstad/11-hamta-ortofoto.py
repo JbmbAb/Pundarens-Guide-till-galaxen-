@@ -51,6 +51,8 @@ def fetch(serial, url, first, last, tries=4):
                 return data
             status = f"fel längd {len(data)}"
         print(f"    försök {attempt + 1}: {status or 'inget svar'}", flush=True)
+        # En enhet som har somnat stryper nätet för appar i bakgrunden. Skärmen väcks, inget låses upp.
+        adb(serial, "shell", "input keyevent KEYCODE_WAKEUP")
         time.sleep(3)
     raise SystemExit(f"Gav upp: {url} byte {first}-{last}")
 
@@ -97,9 +99,15 @@ def main():
         end = ends[level_here]
         print(f"[{i}/{len(urls)}] {name}: nivå {level_here}, {end / 1e6:.0f} MB av {ends[0] / 1e6:.0f} MB", flush=True)
         part = target + ".del"
-        with open(part, "wb") as f:
-            f.write(header[:min(len(header), end)])
-            at = len(header)
+        # En halv fil från en avbruten körning fortsätter där den slutade. Bara hela delar skrivs till den.
+        have = os.path.getsize(part) if os.path.exists(part) else 0
+        resume = len(header) <= have <= end
+        if resume:
+            print(f"    fortsätter från {have / 1e6:.0f} MB", flush=True)
+        with open(part, "ab" if resume else "wb") as f:
+            if not resume:
+                f.write(header[:min(len(header), end)])
+            at = have if resume else len(header)
             while at < end:
                 last = min(at + CHUNK, end) - 1
                 f.write(fetch(serial, url, at, last))
