@@ -122,6 +122,8 @@ class MapController(private val context: Context, private val log: (String) -> U
         val first = style == null
         val lantmateriet = which.online && shownOnline
         MapLibre.setConnected(lantmateriet)
+        // Flygbilderna tål att man går närmare än kartan gör: de skarpaste är 0,16 meter per bildpunkt.
+        m.setMaxZoomPreference(if (which.aerial && shownAerial.isNotEmpty()) 20.0 else 17.5)
         m.setStyle(Style.Builder().fromJson(json)) { s ->
             style = s
             if (lantmateriet) {
