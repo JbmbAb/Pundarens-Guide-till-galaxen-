@@ -11,11 +11,13 @@ import se.pundaren.guide.truth.api.TravelMode
  * Kartans lägen. De tre första är tre stilfiler över samma offlinedata (B-09). Det fjärde lägger
  * Lantmäteriets topografiska karta ovanpå den praktiska stilen och hämtar kartbilder över nätet.
  */
-enum class MapStyle(val asset: String, val title: String, val online: Boolean = false) {
+enum class MapStyle(val asset: String, val title: String, val online: Boolean = false, val aerial: Boolean = false) {
     PRAKTISK("stil/praktisk.json", "Praktisk"),
     POETISK("stil/poetisk.json", "Poetisk"),
     OSANNOLIK("stil/osannolik.json", "Osannolik"),
     LANTMATERIET("stil/praktisk.json", "Lantmäteriet", online = true),
+    /** Flygbilder som ligger som filer på enheten (se [AerialImages]). Fungerar utan nät. */
+    FLYGBILD("stil/praktisk.json", "Flygbild", aerial = true),
 }
 
 data class Settings(

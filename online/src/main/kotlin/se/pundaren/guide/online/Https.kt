@@ -31,6 +31,71 @@ class JdkHttps(
     override fun post(url: String, headers: Map<String, String>, body: String): String = String(call("POST", url, headers, body), StandardCharsets.UTF_8)
     override fun bytes(url: String, headers: Map<String, String>): ByteArray = call("GET", url, headers, null)
 
+    /**
+     * Hämtar ett stort svar rakt till [target], utan att hålla det i minnet. Svarar med antalet byte.
+     * En omdirigering följs bara om [follow] godkänner den nya värden, och aldrig till något annat än https.
+     * Filen skrivs först som .del och byter namn när allt har kommit, så en halv fil ser aldrig färdig ut.
+     */
+    fun download(
+        url: String,
+        headers: Map<String, String>,
+        target: java.io.File,
+        follow: (host: String) -> Boolean = { false },
+        progress: (bytes: Long) -> Unit = {},
+    ): Long {
+        var next = url
+        repeat(4) {
+            val uri = URI(next)
+            if (uri.scheme != "https") throw OnlineException(0, "Bara https godtas.")
+            val host = uri.host.orEmpty()
+            val connection = try {
+                uri.toURL().openConnection() as HttpsURLConnection
+            } catch (e: IOException) {
+                throw OnlineException(0, "Ingen kontakt med $host.")
+            }
+            try {
+                connection.connectTimeout = connectTimeoutMillis
+                connection.readTimeout = readTimeoutMillis
+                connection.useCaches = false
+                connection.instanceFollowRedirects = false
+                connection.setRequestProperty("User-Agent", USER_AGENT)
+                headers.forEach { (name, value) -> connection.setRequestProperty(name, value) }
+                val status = connection.responseCode
+                if (status in 301..308 && status != 304) {
+                    val location = connection.getHeaderField("Location")?.let { uri.resolve(it) }
+                    if (location == null || location.scheme != "https" || !follow(location.host.orEmpty())) throw OnlineException(status, "$host svarade $status.")
+                    next = location.toString()
+                    return@repeat
+                }
+                if (status !in 200..299) throw OnlineException(status, "$host svarade $status.")
+                val part = java.io.File(target.path + ".del")
+                var total = 0L
+                connection.inputStream.use { input ->
+                    part.outputStream().use { output ->
+                        val buffer = ByteArray(256 * 1024)
+                        while (true) {
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            output.write(buffer, 0, n)
+                            total += n
+                            progress(total)
+                        }
+                    }
+                }
+                target.delete()
+                if (!part.renameTo(target)) throw OnlineException(0, "Filen gick inte att spara.")
+                return total
+            } catch (e: OnlineException) {
+                throw e
+            } catch (e: IOException) {
+                throw OnlineException(0, "Ingen kontakt med $host.")
+            } finally {
+                connection.disconnect()
+            }
+        }
+        throw OnlineException(0, "För många omdirigeringar.")
+    }
+
     private fun call(method: String, url: String, headers: Map<String, String>, body: String?): ByteArray {
         val uri = URI(url)
         if (uri.scheme != "https") throw OnlineException(0, "Bara https godtas.")

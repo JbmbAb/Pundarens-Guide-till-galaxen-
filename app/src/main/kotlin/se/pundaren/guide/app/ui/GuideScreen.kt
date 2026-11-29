@@ -44,6 +44,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.launch
 import se.pundaren.guide.app.ConvoyPhase
 import se.pundaren.guide.convoy.Freshness
+import se.pundaren.guide.app.AerialImages
 import se.pundaren.guide.app.AppGraph
 import se.pundaren.guide.app.MapController
 import se.pundaren.guide.app.MapStyle
@@ -160,9 +161,11 @@ fun GuideScreen(graph: AppGraph, map: MapController, onRequestLocation: () -> Un
     val lantmateriet = Secret.LM_USER in stored && Secret.LM_PASSWORD in stored
 
     // Kartan får bara sanningsdata.
-    LaunchedEffect(activePackage, settings.mapStyle, lantmateriet) {
+    // Flygbildsläget finns bara när det ligger flygbildsfiler på enheten.
+    val aerial = remember(settings.mapStyle) { AerialImages.files(map.view.context) }
+    LaunchedEffect(activePackage, settings.mapStyle, lantmateriet, aerial) {
         activePackage?.let { paket ->
-            map.show(paket.fil("karta.pmtiles"), settings.mapStyle, online = lantmateriet)
+            map.show(paket.fil("karta.pmtiles"), settings.mapStyle, online = lantmateriet, aerial = aerial)
             paket.manifest.omradeBbox?.let { b -> map.startAt(GeoPoint((b[1] + b[3]) / 2, (b[0] + b[2]) / 2), 8.0) }
         }
     }
@@ -211,7 +214,7 @@ fun GuideScreen(graph: AppGraph, map: MapController, onRequestLocation: () -> Un
             AndroidView(factory = { map.view }, modifier = Modifier.fillMaxSize())
 
             Text(
-                if (settings.mapStyle.online && lantmateriet) "© Lantmäteriet · © OpenStreetMap contributors" else "© OpenStreetMap contributors",
+                if ((settings.mapStyle.online && lantmateriet) || (settings.mapStyle.aerial && aerial.isNotEmpty())) "© Lantmäteriet · © OpenStreetMap contributors" else "© OpenStreetMap contributors",
                 color = GuideColors.OnSurfaceVariant, fontSize = 11.sp,
                 modifier = Modifier.align(Alignment.TopEnd).padding(8.dp).background(GuideColors.Background.copy(alpha = 0.6f)).padding(horizontal = 6.dp, vertical = 2.dp),
             )
@@ -299,7 +302,7 @@ fun GuideScreen(graph: AppGraph, map: MapController, onRequestLocation: () -> Un
                             graph.settings.update { it.copy(instructionsMuted = !it.instructionsMuted) }
                         }
                         // Utan konto visas läget Lantmäteriet som det praktiska, och knappen hoppar över det.
-                        val styles = MapStyle.entries.filter { !it.online || lantmateriet }
+                        val styles = MapStyle.entries.filter { (!it.online || lantmateriet) && (!it.aerial || aerial.isNotEmpty()) }
                         PillButton(if (settings.mapStyle in styles) settings.mapStyle.title else MapStyle.PRAKTISK.title) {
                             graph.settings.update { it.copy(mapStyle = styles[(styles.indexOf(it.mapStyle) + 1) % styles.size]) }
                         }

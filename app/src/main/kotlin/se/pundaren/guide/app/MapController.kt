@@ -50,6 +50,7 @@ class MapController(private val context: Context, private val log: (String) -> U
     private var tiles: File? = null
     private var shownStyle: MapStyle? = null
     private var shownOnline = false
+    private var shownAerial: List<File> = emptyList()
 
     private var routeLine: List<GeoPoint> = emptyList()
     private var previewLine: List<GeoPoint> = emptyList()
@@ -103,8 +104,9 @@ class MapController(private val context: Context, private val log: (String) -> U
      * Visar kartfilen med vald stil. Anropas när paketet är installerat, när stilen byts och när
      * Lantmäteriets konto läggs in eller tas bort. [online] är sant när kartbilder får hämtas över nätet.
      */
-    fun show(pmtiles: File, mapStyle: MapStyle, online: Boolean) {
-        if (tiles == pmtiles && shownStyle == mapStyle && shownOnline == online) return
+    fun show(pmtiles: File, mapStyle: MapStyle, online: Boolean, aerial: List<File> = emptyList()) {
+        if (tiles == pmtiles && shownStyle == mapStyle && shownOnline == online && shownAerial == aerial) return
+        shownAerial = aerial
         tiles = pmtiles
         shownStyle = mapStyle
         shownOnline = online
@@ -130,6 +132,13 @@ class MapController(private val context: Context, private val log: (String) -> U
                 }
                 s.addSource(RasterSource(SRC_LANTMATERIET, tiles, 256))
                 s.addLayer(RasterLayer("lantmateriet-karta", SRC_LANTMATERIET))
+            }
+            if (which.aerial) {
+                // Flygbilderna är filer på enheten och läggs ovanpå offlinekartan. Inget nät behövs.
+                shownAerial.forEachIndexed { i, mbtiles ->
+                    s.addSource(RasterSource(SRC_AERIAL + i, "mbtiles://" + mbtiles.absolutePath, 256))
+                    s.addLayer(RasterLayer("flygbild-$i", SRC_AERIAL + i).withProperties(PropertyFactory.rasterFadeDuration(0f)))
+                }
             }
             s.addSource(GeoJsonSource(SRC_PREVIEW)); s.addSource(GeoJsonSource(SRC_ROUTE))
             s.addSource(GeoJsonSource(SRC_DESTINATION)); s.addSource(GeoJsonSource(SRC_POSITION))
@@ -166,7 +175,7 @@ class MapController(private val context: Context, private val log: (String) -> U
             s.addLayer(CircleLayer("position-punkt", SRC_POSITION).withProperties(
                 PropertyFactory.circleColor("#ffffff"), PropertyFactory.circleRadius(8f),
                 PropertyFactory.circleStrokeColor("#000000"), PropertyFactory.circleStrokeWidth(3f)))
-            log("KARTA stil ${which.title} laddad, källa pmtiles://file://…/${file.name}${if (lantmateriet) " med Lantmäteriets kartbilder över nätet" else ""}")
+            log("KARTA stil ${which.title} laddad, källa pmtiles://file://…/${file.name}${if (lantmateriet) " med Lantmäteriets kartbilder över nätet" else ""}${if (which.aerial) " med ${shownAerial.size} flygbildsfil(er)" else ""}")
             redraw()
             if (first) position?.let { m.moveCamera(CameraUpdateFactory.newLatLngZoom(LatLng(it.lat, it.lon), 12.5)) }
         }
@@ -369,6 +378,7 @@ class MapController(private val context: Context, private val log: (String) -> U
         const val SRC_TRACK = "spar"
         const val SRC_PEER = "konvoj"
         const val SRC_LANTMATERIET = "lantmateriet"
+        const val SRC_AERIAL = "flygbild-"
         const val LAYER_PEER = "konvoj-punkt"
         const val SRC_DESTINATION = "mal"
         const val SRC_POSITION = "position"

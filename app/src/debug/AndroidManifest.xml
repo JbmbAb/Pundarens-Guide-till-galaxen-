@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Bara i felsökningsbygget: verkstadens hämtare (LmFetchReceiver). Den nås bara av den som har
+         behörigheten DUMP, alltså adb på en dator som ägaren har parat ihop med enheten, inte av andra appar. -->
+    <application>
+        <receiver
+            android:name=".LmFetchReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
+    </application>
+</manifest>
