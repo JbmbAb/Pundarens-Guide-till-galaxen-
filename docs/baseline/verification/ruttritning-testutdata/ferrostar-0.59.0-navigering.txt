@@ -1,0 +1,79 @@
+../../../truth/core/build/ritning-osrm/egen-linje.json: FRAMME (Complete) | 0 steg kvar | avvikelser: 0 | 3 talbesked
+   » Följ din ritade linje. Efter 300 meter: sväng vänster längs din ritade linje
+   » Sväng vänster längs din ritade linje
+   » Du är framme vid slutet av din ritade linje
+../../../truth/core/build/ritning-osrm/hopfogad.json: FRAMME (Complete) | 0 steg kvar | avvikelser: 0 | 5 talbesked
+   » Fortsätt in på genvägen Skogsstigen
+   » Om 150 meter: slutet av genvägen Skogsstigen, fortsätt på vägen
+   » Slutet av genvägen Skogsstigen, fortsätt på vägen
+   » Du är framme vid din destination
+   » Du är framme
+../../../truth/core/build/ritning-osrm/valhalla-cykel.json: FRAMME (Complete) | 0 steg kvar | avvikelser: 0 | 18 talbesked
+   » Cykla norrut på Strandgatan.
+   » Om 200 meter, Sväng vänster in på Kanalgatan.
+   » Sväng vänster in på Kanalgatan.
+   » Sväng höger in på Malmtorget.
+   » Fortsätt i 400 meter.
+   » Om 200 meter, Kör in i rondellen och ta den 2:a avfarten in på Kyrkogatan.
+   » Kör in i rondellen och ta den 2:a avfarten in på Kyrkogatan.
+   » Kör ut ur rondellen in på Kyrkogatan.
+   » Fortsätt i 300 meter.
+   » Om 200 meter, Sväng vänster in på Järnvägsgatan.
+   » Sväng vänster in på Järnvägsgatan.
+   » Fortsätt i 300 meter.
+   » Om 200 meter, Sväng höger in på Stormyrvägen.
+   » Sväng höger in på Stormyrvägen. Därefter Sväng vänster.
+   » Sväng vänster.
+   » Fortsätt i 400 meter.
+   » Om 200 meter, Du kommer att anlända till din destination.
+   » Du har anlänt till din destination.
+../../../truth/core/build/ritning-osrm/valhalla-hopfogad.json: FRAMME (Complete) | 0 steg kvar | avvikelser: 0 | 26 talbesked
+   » Gå norrut på Strandgatan.
+   » Om 50 meter, Sväng höger in på Sturegatan.
+   » Sväng höger in på Sturegatan.
+   » Fortsätt in på genvägen Prov
+   » Håll vänster längs genvägen Prov
+   » Slutet av genvägen Prov, fortsätt på vägen
+   » Gå norrut på Sturegatan.
+   » Om 50 meter, Sväng vänster in på Ulasgatan.
+   » Sväng vänster in på Ulasgatan. Därefter Sväng höger.
+   » Sväng höger.
+   » Fortsätt i 400 meter.
+   » Om 50 meter, Sväng vänster.
+   » Sväng vänster.
+   » Om 50 meter, Sväng vänster in på Skolgatan.
+   » Sväng vänster in på Skolgatan. Därefter Sväng höger in på Grevgatan.
+   » Sväng höger in på Grevgatan.
+   » Fortsätt i 200 meter.
+   » Om 50 meter, Sväng vänster in på Järnvägsgatan.
+   » Sväng vänster in på Järnvägsgatan.
+   » Fortsätt i 200 meter.
+   » Om 50 meter, Sväng höger in på Stormyrvägen.
+   » Sväng höger in på Stormyrvägen.
+   » Sväng vänster.
+   » Fortsätt i 400 meter.
+   » Om 50 meter, Du kommer att anlända till din destination.
+   » Du har anlänt till din destination.
+../../../truth/core/build/ritning-osrm/valhalla-trace.json: FRAMME (Complete) | 0 steg kvar | avvikelser: 0 | 22 talbesked
+   » Gå norrut på Strandgatan.
+   » Om 50 meter, Sväng vänster in på Kanalgatan.
+   » Sväng vänster in på Kanalgatan.
+   » Om 50 meter, Sväng höger in på Malmtorget.
+   » Sväng höger in på Malmtorget.
+   » Fortsätt i 400 meter.
+   » Om 50 meter, Sväng höger.
+   » Sväng höger. Därefter Sväng vänster.
+   » Sväng vänster.
+   » Håll höger för att ta Kyrkogatan.
+   » Fortsätt i 300 meter.
+   » Om 50 meter, Sväng vänster in på gångvägen.
+   » Sväng vänster in på gångvägen.
+   » Om 50 meter, Sväng höger.
+   » Sväng höger.
+   » Fortsätt i 200 meter.
+   » Om 50 meter, Sväng höger in på Stormyrvägen.
+   » Sväng höger in på Stormyrvägen.
+   » Sväng vänster.
+   » Fortsätt i 400 meter.
+   » Om 50 meter, Du kommer att anlända till din destination.
+   » Du har anlänt till din destination.

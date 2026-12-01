@@ -1,0 +1,10 @@
+[package]
+name = "ritning-prov"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Verkstadsprov: appens egna och hopfogade rutter (EgenRutt.kt) genom Ferrostars OSRM-parser och navigeringskärna med simulerad position (etapp 5, ruttritning)."
+
+[dependencies]
+# Samma version som Android-artefakten com.stadiamaps.ferrostar:core:0.59.0
+ferrostar = "=0.59.0"

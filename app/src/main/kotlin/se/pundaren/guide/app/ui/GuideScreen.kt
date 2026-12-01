@@ -1,5 +1,7 @@
 package se.pundaren.guide.app.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -38,6 +40,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -55,7 +58,15 @@ import se.pundaren.guide.truth.api.TravelMode
 import se.pundaren.guide.truth.core.geo.Geo
 import se.pundaren.guide.truth.core.handduk.DepartureCheck
 import se.pundaren.guide.truth.core.platser.PlaceKind
+import se.pundaren.guide.truth.core.ritning.Gpx
+import se.pundaren.guide.truth.core.ritning.Grund
+import se.pundaren.guide.truth.core.ritning.Linjer
+import se.pundaren.guide.truth.core.ritning.OsmAndring
+import se.pundaren.guide.truth.core.ritning.Profil
+import se.pundaren.guide.truth.core.ritning.Slag
+import se.pundaren.guide.truth.core.ritning.SparadPost
 import se.pundaren.guide.truth.device.NavigatorStatus
+import se.pundaren.guide.truth.device.RitFraga
 import se.pundaren.guide.truth.device.RoutePlan
 import se.pundaren.guide.truth.device.TestDrive
 import se.pundaren.guide.voice.VoiceStatus
@@ -75,10 +86,18 @@ private data class Proposal(
     val origin: Origin?,
     /** Målet turen var på väg mot när ett matstopp valdes. Erbjuds igen efter stoppet. */
     val onward: Onward? = null,
+    /** Det användaren ritade, om förslaget kommer från ritläget eller favoritlistan. */
+    val drawn: RitFraga? = null,
 )
 
 /** Panelerna som kan ligga över kartan, en i taget. */
-private enum class Sheet { DESTINATION, IMPROBABILITY, SNACKS, WRONG_QUESTION, PROTOCOL, HOME, ENCYCLOPEDIA, CONVOY }
+private enum class Sheet { DESTINATION, IMPROBABILITY, SNACKS, WRONG_QUESTION, PROTOCOL, HOME, ENCYCLOPEDIA, CONVOY, FAVORITES }
+
+/** En fil som väntar på att användaren väljer var den ska sparas. */
+private data class PendingExport(val fileName: String, val content: String)
+
+/** Det som ska namnges innan det sparas i favoritlistan. */
+private data class PendingSave(val slag: Slag, val grund: Grund, val line: List<GeoPoint>, val profil: Profil, val points: List<GeoPoint>, val suggestion: String)
 
 /**
  * Huvudskärmen. Uppifrån och ned: sanningsremsan (sant, turkost), kartan, och ovanpå kartan
@@ -111,6 +130,54 @@ fun GuideScreen(graph: AppGraph, map: MapController, onRequestLocation: () -> Un
     var onward by remember { mutableStateOf<Onward?>(null) }
     var sourceOf by remember { mutableStateOf<TailCandidate?>(null) }
     var following by remember { mutableStateOf(true) }
+    // Ruttritning och favoriter (etapp 5).
+    var drawing by remember { mutableStateOf<RitSession?>(null) }
+    var pendingSave by remember { mutableStateOf<PendingSave?>(null) }
+    var note by remember { mutableStateOf<String?>(null) }
+    var pendingExport by remember { mutableStateOf<PendingExport?>(null) }
+    val libraryItems by graph.library.items.collectAsState()
+    val context = LocalContext.current
+
+    // Export och import går genom Androids filväljare: användaren väljer själv fil och plats.
+    // Appen behöver ingen lagringsbehörighet och skickar ingenting någonstans.
+    fun writeExport(uri: android.net.Uri?) {
+        val export = pendingExport ?: return
+        pendingExport = null
+        if (uri == null) return
+        note = runCatching {
+            context.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(export.content.toByteArray()) }
+            graph.log.line("EXPORT ${export.fileName} (${export.content.length} tecken)")
+            "Sparad som ${export.fileName}."
+        }.getOrElse { "Filen kunde inte skrivas: ${it.message}" }
+    }
+    val gpxExporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/gpx+xml")) { writeExport(it) }
+    val osmExporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/xml")) { writeExport(it) }
+    fun export(fileName: String, content: String, osm: Boolean = false) {
+        pendingExport = PendingExport(fileName, content)
+        if (osm) osmExporter.launch(fileName) else gpxExporter.launch(fileName)
+    }
+    val gpxImporter = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        note = runCatching {
+            val bytes = context.contentResolver.openInputStream(uri)!!.use { input ->
+                val buffer = input.readNBytesCompat(MAX_GPX_BYTES + 1)
+                require(buffer.size <= MAX_GPX_BYTES) { "filen är större än ${MAX_GPX_BYTES / 1_000_000} MB" }
+                buffer
+            }
+            val doc = Gpx.parse(bytes.decodeToString())
+            val saved = ArrayList<String>()
+            doc.allaLinjer.filter { it.punkter.size >= 2 }.forEachIndexed { i, l ->
+                val name = l.namn ?: doc.namn ?: "GPX ${i + 1}"
+                graph.library.add(Slag.RUTT, name, Grund.GPX, Linjer.simplify(l.punkter, 1.0), Profil.GANG)?.let { saved += it.namn }
+            }
+            if (saved.isEmpty() && doc.vagpunkter.size >= 2) {
+                val pts = doc.vagpunkter.map { it.second }
+                graph.library.add(Slag.RUTT, doc.namn ?: "GPX-punkter", Grund.GPX, pts, Profil.GANG, pts)?.let { saved += it.namn }
+            }
+            graph.log.line("IMPORT GPX: ${saved.size} rutt(er)")
+            if (saved.isEmpty()) "GPX-filen hade inga linjer att spara." else "Inläst: ${saved.joinToString()}. Ursprunget är okänt för appen (MISSING) och linjerna är inte kontrollerade."
+        }.getOrElse { "GPX-filen kunde inte läsas: ${it.message}" }
+    }
 
     val navigating = guidance.phase == GuidancePhase.NAVIGATING || guidance.phase == GuidancePhase.REROUTING
     /** En tur eller provtur visas: pågående, eller framme men inte kvitterad. */
@@ -154,6 +221,48 @@ fun GuideScreen(graph: AppGraph, map: MapController, onRequestLocation: () -> Un
         }
     }
 
+    /** Ett förslag ur det användaren ritade eller sparade. Räknas på enheten som alla andra rutter. */
+    fun proposeDrawn(request: RitFraga) {
+        val from = origin()
+        val request0 = ++requests
+        proposal = Proposal(request0, request.namn, null, null, from, drawn = request)
+        scope.launch {
+            val result = navigator.planDrawn(request, from = from?.point)
+            if (proposal?.request == request0) {
+                proposal = Proposal(request0, request.namn, result.getOrNull(), result.exceptionOrNull()?.message, from, drawn = request)
+            }
+        }
+    }
+
+    fun runSaved(post: SparadPost) {
+        sheet = null
+        drawing = null
+        val request = when {
+            post.slag == Slag.GENVAG -> RitFraga.Folj(post.line(), Profil.GANG, post.grund, "genvägen ${post.namn}")
+            // En rutt av utritade punkter räknas om mot kartdata som gäller nu, med aktiva markeringar.
+            post.punkter.size >= 2 && post.grund in setOf(Grund.KARTDATA, Grund.HOPFOGAD, Grund.GPX) ->
+                RitFraga.Punkter(post.points(), post.profil, graph.library.hansyn(false), graph.library.activeShortcuts(), post.namn)
+            else -> RitFraga.Folj(post.line(), post.profil, post.grund, post.namn)
+        }
+        proposeDrawn(request)
+    }
+
+    fun computeDrawing(session: RitSession) {
+        val here = mapData.position?.takeIf { origin()?.real == true }
+        val request = when (session.verktyg) {
+            RitVerktyg.PUNKTER -> RitFraga.Punkter(
+                points = listOfNotNull(here?.takeIf { session.franHar }) + session.punkter.toList(),
+                profil = session.profil, hansyn = graph.library.hansyn(session.hellreStigar),
+                genvagar = graph.library.activeShortcuts(),
+            )
+            else -> RitFraga.Frihand(
+                session.line(), session.profil, session.fast,
+                accuracyMeters = ((map.metersPerPixel() ?: 2.0) * 24).coerceIn(5.0, 100.0), // ungefär en fingertopps bredd
+            )
+        }
+        proposeDrawn(request)
+    }
+
     // Kartan får bara sanningsdata.
     LaunchedEffect(activePackage, settings.mapStyle) {
         activePackage?.let { paket ->
@@ -168,6 +277,17 @@ fun GuideScreen(graph: AppGraph, map: MapController, onRequestLocation: () -> Un
         map.setPosition(mapData.snappedPosition ?: mapData.position, navigating)
     }
     LaunchedEffect(track) { map.setTrack(track.line) }
+    // Användarens egna linjer, i egna färger (aldrig sanningsfärgen).
+    LaunchedEffect(libraryItems) {
+        fun lines(slag: Slag) = libraryItems.filter { it.slag == slag && it.aktiv }.map { it.line() }
+        map.setOverlays(lines(Slag.GENVAG), lines(Slag.UNDVIK), lines(Slag.FOREDRA))
+    }
+    val sketch = drawing
+    val sketchLine = sketch?.line().orEmpty()
+    val sketchPoints = sketch?.punkter?.toList().orEmpty()
+    LaunchedEffect(sketchLine, sketchPoints, sketch?.verktyg) {
+        map.setSketch(if (sketchLine.size >= 2) sketchLine else emptyList(), sketchPoints + sketchLine.take(if (sketchLine.size == 1) 1 else 0), sketch?.verktyg?.color ?: MapController.SKETCH_ROUTE)
+    }
     LaunchedEffect(convoy.peer) {
         val peer = convoy.peer
         map.setPeer(peer?.takeIf { it.presentation.showOnMap }?.point, peer?.presentation?.freshness ?: Freshness.STALE)
@@ -179,11 +299,17 @@ fun GuideScreen(graph: AppGraph, map: MapController, onRequestLocation: () -> Un
     // Kartans långtryck anropas långt efter att den här sammansättningen gjordes. Hanteraren hålls
     // därför aktuell, så att den ser om en tur pågår just nu och inte hur det var vid starten.
     val longPress by rememberUpdatedState<(GeoPoint) -> Unit> { point ->
-        if (!busy && !safety.emergencyActive) propose(point, "Punkt på kartan")
+        if (!busy && !safety.emergencyActive && drawing == null) propose(point, "Punkt på kartan")
+    }
+    // I ritläget med Punkter blir ett kort tryck på kartan en ny punkt.
+    val tap by rememberUpdatedState<(GeoPoint) -> Boolean> { point ->
+        val d = drawing
+        if (d != null && d.verktyg == RitVerktyg.PUNKTER && !safety.emergencyActive) { d.punkter.add(point); true } else false
     }
     LaunchedEffect(Unit) {
         map.onFollowingChanged = { following = it }
         map.onLongPress = { point -> longPress(point) }
+        map.onTap = { point -> tap(point) }
     }
 
     val systemNote = when (val s = status) {
@@ -204,6 +330,8 @@ fun GuideScreen(graph: AppGraph, map: MapController, onRequestLocation: () -> Un
 
         Box(Modifier.weight(1f).fillMaxWidth()) {
             AndroidView(factory = { map.view }, modifier = Modifier.fillMaxSize())
+            // Fingerritning ovanpå kartan, bara i ritläget och inte under nödläget.
+            drawing?.let { if (!safety.emergencyActive && proposal == null) DrawingOverlay(it, map) }
 
             Text(
                 "© OpenStreetMap contributors",
@@ -233,13 +361,20 @@ fun GuideScreen(graph: AppGraph, map: MapController, onRequestLocation: () -> Un
                     }
                     ProposalCard(
                         proposal = p, check = check, mode = mode, replacesRoute = navigating,
-                        onStart = { p.plan?.let { onward = p.onward; navigator.start(it) }; proposal = null },
+                        onSave = p.plan?.takeIf { p.drawn != null }?.let { plan ->
+                            {
+                                val points = (p.drawn as? RitFraga.Punkter)?.points.orEmpty()
+                                pendingSave = PendingSave(Slag.RUTT, plan.basis, plan.line, plan.profil ?: Profil.GANG, points, p.name)
+                            }
+                        },
+                        onStart = { p.plan?.let { onward = p.onward; navigator.start(it) }; proposal = null; drawing = null },
                         onTestDrive = { factor, deviate ->
                             p.plan?.let {
                                 onward = p.onward
                                 navigator.start(it, TestDrive(factor, if (deviate) setOf(40, 120, 200) else emptySet()))
                             }
                             proposal = null
+                            drawing = null
                         },
                         onCancel = { proposal = null },
                         modifier = Modifier.align(Alignment.Center),
@@ -263,7 +398,20 @@ fun GuideScreen(graph: AppGraph, map: MapController, onRequestLocation: () -> Un
                         }
                     }
 
-                    FlowRow(
+                    val session = drawing
+                    if (session != null && !busy) DrawingBar(
+                        session = session,
+                        hasRealPosition = origin()?.real == true,
+                        ready = status is NavigatorStatus.Ready,
+                        onCompute = { computeDrawing(session) },
+                        onSaveMark = {
+                            val slag = session.verktyg.slag ?: return@DrawingBar
+                            val grund = if (slag == Slag.GENVAG) Grund.EGEN_STIG else Grund.EGEN_RITAD
+                            pendingSave = PendingSave(slag, grund, session.line(), session.profil, emptyList(), slag.label)
+                        },
+                        onFavorites = { sheet = Sheet.FAVORITES },
+                        onClose = { drawing = null },
+                    ) else FlowRow(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
@@ -280,6 +428,8 @@ fun GuideScreen(graph: AppGraph, map: MapController, onRequestLocation: () -> Un
                         } else {
                             PillButton("Vart?", primary = true, enabled = status is NavigatorStatus.Ready) { sheet = Sheet.DESTINATION }
                             PillButton("Lotta mål", enabled = status is NavigatorStatus.Ready) { sheet = Sheet.IMPROBABILITY }
+                            PillButton("Rita") { drawing = RitSession(); proposal = null }
+                            PillButton("Favoriter") { sheet = Sheet.FAVORITES }
                             PillButton(if (settings.travelMode == TravelMode.FOOT) "Till fots" else "Passagerare") {
                                 graph.settings.update { it.copy(travelMode = if (it.travelMode == TravelMode.FOOT) TravelMode.PASSENGER else TravelMode.FOOT) }
                             }
@@ -360,6 +510,28 @@ fun GuideScreen(graph: AppGraph, map: MapController, onRequestLocation: () -> Un
             onNewTrack = { navigator.newTrack() },
             onDismiss = { sheet = null },
         )
+        Sheet.FAVORITES -> FavoritesDialog(
+            library = graph.library,
+            trackAvailable = track.line.size >= 2 && !track.simulated,
+            routeAllowed = status is NavigatorStatus.Ready && !busy,
+            actions = FavoriteActions(
+                run = ::runSaved,
+                show = { post -> sheet = null; if (post.linje.size >= 2) map.showLine(post.line()) else map.showPoint(post.line().first()) },
+                exportGpx = { post -> export("${fileSafe(post.namn)}.gpx", Gpx.fromPost(post)) },
+                exportOsm = { post -> export("${fileSafe(post.namn)}.osc", OsmAndring.write(listOf(post to OsmAndring.Vagtyp.STIG)), osm = true) },
+                importGpx = { gpxImporter.launch(arrayOf("*/*")) },
+                exportTrack = {
+                    export(
+                        "mitt-spar.gpx",
+                        Gpx.write(Gpx.Dokument(namn = "Mitt spår", beskrivning = "${Grund.SPAR.label}. Status: ${Grund.SPAR.status}.", spar = listOf(Gpx.Linje("Mitt spår", track.line)))),
+                    )
+                },
+                saveTrack = {
+                    pendingSave = PendingSave(Slag.RUTT, Grund.SPAR, Linjer.simplify(track.line, 2.0), Profil.GANG, emptyList(), "Mitt spår")
+                },
+            ),
+            onDismiss = { sheet = null },
+        )
         Sheet.CONVOY -> ConvoyDialog(graph, own = mapData.position, onShowPeer = { map.showPoint(it) }, onDismiss = { sheet = null })
         Sheet.ENCYCLOPEDIA -> EncyclopediaDialog(
             graph = graph, position = mapData.position.takeIf { !simulating && position.quality != PositionQuality.LOST }, places = places,
@@ -368,7 +540,40 @@ fun GuideScreen(graph: AppGraph, map: MapController, onRequestLocation: () -> Un
         null -> {}
     }
     sourceOf?.let { tail -> SourceDialog(tail, graph.archive.get(tail.lineId), onDismiss = { sourceOf = null }) }
+    pendingSave?.let { save ->
+        NameDialog(
+            title = "Spara ${save.slag.label.lowercase()}",
+            initial = save.suggestion,
+            note = "${save.grund.label}. Sparas bara på enheten.",
+            onSave = { name ->
+                val saved = graph.library.add(save.slag, name, save.grund, save.line, save.profil, save.points)
+                pendingSave = null
+                if (saved != null && save.slag != Slag.RUTT) drawing?.clear()
+                note = if (saved == null) "Kunde inte sparas." else "Sparad: ${saved.namn}." +
+                    if (save.slag == Slag.GENVAG || save.slag == Slag.UNDVIK || save.slag == Slag.FOREDRA) " Den används i ruttningen så länge den är aktiv." else ""
+            },
+            onDismiss = { pendingSave = null },
+        )
+    }
+    note?.let { NoteDialog(it, onDismiss = { note = null }) }
 }
+
+private const val MAX_GPX_BYTES = 20_000_000
+
+/** Läser högst [limit] byte (InputStream.readNBytes finns först från API 33). */
+private fun java.io.InputStream.readNBytesCompat(limit: Int): ByteArray {
+    val out = java.io.ByteArrayOutputStream()
+    val buffer = ByteArray(64 * 1024)
+    while (out.size() < limit) {
+        val n = read(buffer, 0, minOf(buffer.size, limit - out.size()))
+        if (n < 0) break
+        out.write(buffer, 0, n)
+    }
+    return out.toByteArray()
+}
+
+/** Ett filnamn utan tecken som filsystem eller filväljare inte tål. */
+private fun fileSafe(name: String): String = name.replace(Regex("[^\\p{L}\\p{N} ._-]"), "_").trim().take(60).ifBlank { "rutt" }
 
 /** Guidens replik. Lila, rundad, och bara här. Långt tryck visar källan (E-1). */
 @OptIn(ExperimentalFoundationApi::class)
@@ -387,6 +592,7 @@ private fun TailBubble(tail: TailCandidate, onLongPress: () -> Unit) {
 @Composable
 private fun ProposalCard(
     proposal: Proposal, check: DepartureCheck?, mode: TravelMode, replacesRoute: Boolean,
+    onSave: (() -> Unit)? = null,
     onStart: () -> Unit, onTestDrive: (factor: Int, deviate: Boolean) -> Unit, onCancel: () -> Unit, modifier: Modifier = Modifier,
 ) {
     val plan = proposal.plan
@@ -403,9 +609,20 @@ private fun ProposalCard(
             else -> {
                 Text(
                     "${Geo.formatDistance(plan.distanceMeters)} · ${durationText(plan.seconds)} · " +
-                        (if (mode == TravelMode.FOOT) "till fots" else "som passagerare") + " · ${plan.steps} steg",
+                        (plan.profil?.label?.lowercase() ?: if (mode == TravelMode.FOOT) "till fots" else "som passagerare") + " · ${plan.steps} steg",
                     color = GuideColors.OnSurface, fontSize = 18.sp,
                 )
+                // Varifrån rutten kommer. En egen linje är egen observation och sägs vara det.
+                if (plan.basis != Grund.KARTDATA || proposal.drawn != null) {
+                    Text(
+                        "${plan.basis.label} · ${plan.basis.status}",
+                        color = if (plan.basis.ownObservation) GuideColors.Warm else GuideColors.OnSurfaceVariant, fontSize = 14.sp,
+                    )
+                }
+                if (plan.locked) {
+                    Text("Rutten följer linjen och räknas inte om om du viker av. Remsan visar hur långt från linjen du är.", color = GuideColors.OnSurfaceVariant, fontSize = 13.sp)
+                }
+                plan.notes.forEach { Text("· $it", color = GuideColors.OnSurfaceVariant, fontSize = 13.sp) }
                 if (!real) {
                     Text(
                         "Ingen aktuell position inom kartpaketet. Rutten är räknad från ${proposal.origin?.name ?: "kartans mitt"} och kan bara köras som provtur.",
@@ -419,6 +636,7 @@ private fun ProposalCard(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             if (plan != null && real) PillButton("Starta", primary = true, onClick = onStart)
+            if (onSave != null) PillButton("Spara", onClick = onSave)
             PillButton("Avbryt", onClick = onCancel)
         }
         if (plan != null) {

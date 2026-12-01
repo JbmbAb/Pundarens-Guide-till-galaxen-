@@ -9,6 +9,7 @@ import android.content.IntentFilter
 import android.location.Location
 import android.os.BatteryManager
 import android.os.SystemClock
+import com.stadiamaps.ferrostar.core.CorrectiveAction
 import com.stadiamaps.ferrostar.core.FerrostarCore
 import com.stadiamaps.ferrostar.core.NavigationState
 import com.stadiamaps.ferrostar.core.SpokenInstructionObserver
@@ -43,6 +44,8 @@ import se.pundaren.guide.truth.core.kernel.Stamp
 import se.pundaren.guide.truth.core.kernel.TruthKernel
 import se.pundaren.guide.truth.core.paket.PaketInstallerare
 import se.pundaren.guide.truth.core.platser.PlaceIndex
+import se.pundaren.guide.truth.core.ritning.Grund
+import se.pundaren.guide.truth.core.ritning.Profil
 import se.pundaren.guide.truth.core.spar.TrackPoint
 import se.pundaren.guide.truth.core.spar.TrackRecorder
 import se.pundaren.guide.truth.core.spar.TrackSnapshot
@@ -88,6 +91,15 @@ class RoutePlan internal constructor(
     val line: List<GeoPoint>,
     val steps: Int,
     internal val route: Route,
+    /** Varifrån rutten kommer och vad den bevisar. Egna linjer är egen observation (lägre bevisgrad). */
+    val basis: Grund = Grund.KARTDATA,
+    /** Låst till linjen: räknas inte om mot målet vid avvikelse (det skulle kasta bort den egna linjen). */
+    val locked: Boolean = false,
+    /** Det ruttningen tog hänsyn till eller hoppade över (undvik, föredra, genvägar, anslutning). */
+    val notes: List<String> = emptyList(),
+    /** Färdsättet för en ritad rutt. Null för vanliga rutter (färdsättet i inställningarna gäller). */
+    val profil: Profil? = null,
+    internal val recalc: ((List<GeoPoint>) -> String)? = null,
 )
 
 /** Provtur: simulerad position längs rutten i stället för GNSS. */
@@ -149,6 +161,10 @@ class OfflineNavigator(
 
     private var valhalla: Valhalla? = null
     private var routes: ValhallaRouteProvider? = null
+    private var drawn: DrawnRoutePlanner? = null
+
+    /** Rutten som körs. En låst (ritad) rutt räknas inte om vid avvikelse. */
+    @Volatile private var activePlan: RoutePlan? = null
     private var core: FerrostarCore? = null
 
     private var generation = 0
@@ -290,8 +306,14 @@ class OfflineNavigator(
             _places.value = index
             val provider = ValhallaRouteProvider(engine, log)
             routes = provider
+            drawn = DrawnRoutePlanner(provider, log)
             val navigation = FerrostarCore(provider, NoNetwork(log), locations, navigationConfig())
             navigation.spokenInstructionObserver = speech
+            // En ritad rutt följer användarens linje. Att räkna om mot målet skulle kasta bort linjen,
+            // så avvikelsen visas i stället (sanningsremsan) tills användaren är tillbaka på linjen.
+            navigation.deviationHandler = com.stadiamaps.ferrostar.core.RouteDeviationHandler { _, _, remaining ->
+                if (activePlan?.locked == true) CorrectiveAction.DoNothing else CorrectiveAction.GetNewRoutes(remaining)
+            }
             core = navigation
             scope.launch { navigation.state.collect(::onNavigationState) }
             _status.value = NavigatorStatus.Ready(paket.version)
@@ -335,7 +357,7 @@ class OfflineNavigator(
      * används den senaste verkliga positionen.
      */
     suspend fun plan(destination: GeoPoint, destinationName: String, from: GeoPoint? = null): Result<RoutePlan> {
-        val navigation = core ?: return Result.failure(IllegalStateException("Ruttmotorn är inte redo."))
+        if (core == null) return Result.failure(IllegalStateException("Ruttmotorn är inte redo."))
         val provider = routes ?: return Result.failure(IllegalStateException("Ruttmotorn är inte redo."))
         val origin = from ?: display.map.value.position
             ?: return Result.failure(IllegalStateException("Ingen position än. Vänta på GNSS eller välj provtur."))
@@ -343,7 +365,8 @@ class OfflineNavigator(
         provider.travelMode = mode
         return runCatching {
             val start = UserLocation(GeographicCoordinate(origin.lat, origin.lon), 5.0, null, Instant.now(), null)
-            val found = navigation.getRoutes(start, listOf(Waypoint(GeographicCoordinate(destination.lat, destination.lon), WaypointKind.BREAK, null)))
+            // Inte via navigation.getRoutes: under en ritad rutt bär ruttkällan den ritade ruttens omräkningsfråga.
+            val found = provider.plainRoutes(start, listOf(Waypoint(GeographicCoordinate(destination.lat, destination.lon), WaypointKind.BREAK, null)))
             val route = found.firstOrNull() ?: error("Ingen rutt hittades.")
             RoutePlan(
                 destination = destination, destinationName = destinationName, origin = origin, travelMode = mode,
@@ -353,10 +376,25 @@ class OfflineNavigator(
         }.onFailure { log("FEL i ruttning: $it") }
     }
 
+    /**
+     * Räknar en rutt ur det användaren har ritat (punkter, frihand, sparad linje) utan att starta den.
+     * [from] är startpunkten (provturens läge eller den verkliga positionen); ligger den långt från en
+     * ritad linje räknas en anslutning ur kartdata först.
+     */
+    suspend fun planDrawn(request: RitFraga, from: GeoPoint? = null): Result<RoutePlan> {
+        val planner = drawn ?: return Result.failure(IllegalStateException("Ruttmotorn är inte redo."))
+        val origin = from ?: display.map.value.position
+        return runCatching { planner.plan(request, origin) }
+            .onSuccess { log("RITAD RUTT ${it.basis} ${request.profil}: %.2f km, ${it.steps} steg, ${if (it.locked) "låst" else "omräkningsbar"}".format(it.distanceMeters / 1000)) }
+            .onFailure { log("FEL i ritad rutt: $it") }
+    }
+
     /** Startar navigeringen längs [plan]. Med [testDrive] simuleras positionen längs rutten. */
     fun start(plan: RoutePlan, testDrive: TestDrive? = null) {
         val navigation = core ?: return
         stop()
+        activePlan = plan
+        routes?.recalcRequest = plan.recalc
         routes?.travelMode = plan.travelMode
         kernel.travelMode(plan.travelMode)
         announcer.newTrip()
@@ -382,6 +420,8 @@ class OfflineNavigator(
     fun stop() {
         if (!routeShown && !navigating && !locations.simulating.value) return
         core?.stopNavigation()
+        activePlan = null
+        routes?.recalcRequest = null
         announcer.stop()
         val wasTestDrive = locations.stopSimulation()
         navigating = false
