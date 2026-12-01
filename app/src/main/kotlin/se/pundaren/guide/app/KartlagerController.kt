@@ -12,10 +12,12 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import se.pundaren.guide.kartlager.Adresser
+import se.pundaren.guide.kartlager.Gatubilder
 import se.pundaren.guide.kartlager.Grindbesked
 import se.pundaren.guide.kartlager.Katalog
 import se.pundaren.guide.kartlager.Kartlager
 import se.pundaren.guide.kartlager.Lagerlista
+import se.pundaren.guide.kartlager.Lagertyp
 import se.pundaren.guide.kartlager.Malfiler
 import se.pundaren.guide.kartlager.Nedladdning
 import se.pundaren.guide.kartlager.Nedladdningsplan
@@ -27,8 +29,19 @@ import se.pundaren.guide.kartlager.http.HttpsHamtare
 import java.io.File
 import java.time.LocalDate
 
-/** Ett rasterlager som kartan ska rita, nedersta först. [kalla] är en rutmall eller pmtiles://file://… */
-data class Rasterlager(val id: String, val kalla: String, val online: Boolean, val minZoom: Int, val maxZoom: Int, val opacitet: Float)
+/**
+ * Ett lager som kartan ska rita, nedersta först. [kalla] är en rutmall eller pmtiles://file://…
+ * [vektor] betyder vektorrutor (Mapillarys täckning), som ritas som linjer och punkter i stället för bild.
+ */
+data class Rasterlager(
+    val id: String,
+    val kalla: String,
+    val online: Boolean,
+    val minZoom: Int,
+    val maxZoom: Int,
+    val opacitet: Float,
+    val vektor: Boolean = false,
+)
 
 /** En nedladdad fil för ett lager. */
 data class NedladdadFil(val lagerId: String, val fil: File, val namn: String, val byte: Long)
@@ -44,27 +57,40 @@ data class KartlagerTillstand(
     val pagaende: Pagaende? = null,
     val meddelande: String? = null,
 ) {
-    /** Det som ska ritas: påslagna lager som går att visa just nu (online med adress, eller fil som finns). */
-    fun rasterlager(idag: LocalDate): List<Rasterlager> {
+    /**
+     * Det som ska ritas: påslagna lager som går att visa just nu (online med adress, eller fil som finns).
+     * Under [navigering] tas lager med en visare (Mapillary) bort: Mapillarys villkor förbjuder användning
+     * tillsammans med sväng-för-sväng-vägledning.
+     */
+    fun rasterlager(idag: LocalDate, navigering: Boolean = false): List<Rasterlager> {
         val k = katalog ?: return emptyList()
         return lista.pa.mapNotNull { v ->
             val l = k.lager(v.id) ?: return@mapNotNull null
+            if (navigering && l.visare != null) return@mapNotNull null
             when (val lage = v.lage) {
-                is Visningslage.Offline -> nedladdade.firstOrNull { it.lagerId == l.id && it.fil.name == lage.fil }?.let {
+                is Visningslage.Offline -> if (l.typ == Lagertyp.VEKTOR) null else nedladdade.firstOrNull { it.lagerId == l.id && it.fil.name == lage.fil }?.let {
                     Rasterlager(l.id, "pmtiles://file://" + it.fil.absolutePath, false, l.minZoom, l.maxZoom, v.opacitet)
                 }
                 Visningslage.Online -> {
                     if (l.upphort(idag)) return@mapNotNull null
-                    Adresser.mapLibreMall(l, proxy, v.ar)?.let { Rasterlager(l.id, it, true, l.minZoom, l.maxZoom, v.opacitet) }
+                    Adresser.mapLibreMall(l, proxy, v.ar)?.let { Rasterlager(l.id, it, true, l.minZoom, l.maxZoom, v.opacitet, vektor = l.typ == Lagertyp.VEKTOR) }
                 }
             }
         }
     }
 
+    /** Proxyn att fråga om gatubilder, om Mapillary-lagret är påslaget och går att visa just nu. Annars null. */
+    fun gatubildsproxy(idag: LocalDate, navigering: Boolean = false): String? {
+        if (navigering) return null
+        val k = katalog ?: return null
+        val pa = rasterlager(idag).any { r -> k.lager(r.id)?.visare == Gatubilder.MAPILLARY }
+        return if (pa) Adresser.normaliseraProxy(proxy) else null
+    }
+
     /** Upphovet för allt som syns, i ritordning. Visas alltid i klartext på kartan. */
-    fun upphov(idag: LocalDate): List<String> {
+    fun upphov(idag: LocalDate, navigering: Boolean = false): List<String> {
         val k = katalog ?: return emptyList()
-        val ids = rasterlager(idag).map { it.id }.toSet()
+        val ids = rasterlager(idag, navigering).map { it.id }.toSet()
         return lista.pa.filter { it.id in ids }.mapNotNull { k.lager(it.id)?.upphov }.distinct()
     }
 }

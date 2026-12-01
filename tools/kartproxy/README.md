@@ -39,7 +39,11 @@ under **Kartlager → Kartproxy** i appen. NOT_VERIFIED: kommandot är inte prov
 | `/lm/topowebb/{z}/{x}/{y}.png` | Topografisk webbkarta Visning, översiktlig (WMTS 3857, z 0–15) | CC0, **stängs 2026-12-31** (proxyn svarar 410 därefter) |
 | `/lm/topowebb_nedtonad/{z}/{x}/{y}.png` | samma, nedtonad | CC0, stängs 2026-12-31 |
 | `/lm/historiska/{kod}/{z}/{x}/{y}.jpg` | Ortofoto historiska Visning (WMS GetMap per ruta) | CC0 |
-| `/halsa` | `{"ok": true, "token": true/false}` | – |
+| `/halsa` | `{"ok": true, "token": true/false, "mapillary": true/false}` | – |
+| `/mly/tiles/{z}/{x}/{y}.mvt` | Mapillary täckningsrutor (vektor, z 0–14) | Mapillarys villkor; mellanlagras inte på disk |
+| `/mly/nara?lat=..&lon=..` | närmaste Mapillary-bild inom 60 m (Graph API) | bilder CC BY-SA 4.0 |
+| `/mly/bild/{id}` och `/mly/bild/{id}.jpg` | bildens uppgifter (fotograf, datum, sekvens, länk) och bilden 1024 px | CC BY-SA 4.0 |
+| `/mly/sekvens/{id}` | bildernas id i sekvensens ordning | – |
 
 `{kod}` är `OI.Histortho_60`, `OI.Histortho_75` eller `OI.Histortho_bw_1993` … `OI.Histortho_bw_2005`
 (och `color`/`ir` 2002–2005). Andra värden nekas.
@@ -55,3 +59,20 @@ ur cachen. Varken nyckel eller token fanns i logg, svar eller cache. Tester utan
 Terrängkartan kan då inte längre strömmas fritt. Alternativ (Lantmäteriets avvecklingssida):
 Topografisk webbkarta Nedladdning, raster (CC BY 4.0, gratis, men kräver prenumeration i API-portalen;
 gav 403 med nuvarande nyckel) som egen plattserver här, eller den avgiftsbelagda Visning, cache.
+
+## Mapillary (gatubilder)
+
+Sätt Mapillarys klientnyckel (från mapillary.com/dashboard/developers) i miljön innan proxyn startas:
+
+```
+export MAPILLARY_TOKEN=...   # skrivs aldrig ut
+```
+
+Saknas den svarar `/mly/*` med 503 och resten fungerar som vanligt. Nyckeln skickas bara till Mapillary:
+i rutadressen (det enda sättet för vektorrutor) och som `Authorization: OAuth`-huvud till Graph API.
+Den finns aldrig i svar till appen, i loggen eller på disk. Loggen skriver inte ut frågedelen, så platsen
+där användaren tryckte hamnar inte i loggen. Mapillarys svar mellanlagras inte på disk, eftersom villkoren
+inte uttryckligen tillåter det.
+
+Prövat 2026-12-01 i verkstaden med ägarens nyckel: alla `/mly`-vägar gav 200, bildfilen var en JPEG, och
+nyckeln fanns inte i svar eller logg.

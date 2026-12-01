@@ -1,6 +1,7 @@
 package se.pundaren.guide.kartlager.http
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import se.pundaren.guide.kartlager.Hamtsvar
 
@@ -14,4 +15,11 @@ class HttpsHamtareTest {
 
     @Test(expected = IllegalArgumentException::class)
     fun `bibliotekets standard-User-Agent godtas inte`() { HttpsHamtare("Java/17") }
+
+    @Test fun `text hämtas bara över https`() {
+        val h = HttpsHamtare("PundarensGuide/test")
+        for (a in listOf("http://mimer.example/mly/nara?lat=1&lon=1", "ftp://x/y", "file:///etc/passwd")) {
+            assertTrue(a, h.hamtaText(a) is se.pundaren.guide.kartlager.Textsvar.Fel)
+        }
+    }
 }

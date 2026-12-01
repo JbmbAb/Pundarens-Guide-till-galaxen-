@@ -123,6 +123,7 @@ fun GuideScreen(graph: AppGraph, map: MapController, onRequestLocation: () -> Un
     val settings by graph.settings.value.collectAsState()
     val protocol by graph.protocols.view.collectAsState()
     val kartlager by graph.kartlager.state.collectAsState()
+    val gatubild by graph.gatubilder.vy.collectAsState()
     val scope = rememberCoroutineScope()
 
     var sheet by remember { mutableStateOf<Sheet?>(null) }
@@ -273,7 +274,10 @@ fun GuideScreen(graph: AppGraph, map: MapController, onRequestLocation: () -> Un
     }
     LaunchedEffect(places) { map.setPlaces(places) }
     // Kartlagren (etapp 5) ritas under sanningsdatan. Upphovet för det som syns står alltid på kartan.
-    LaunchedEffect(kartlager) { map.setRasterLayers(kartlager.rasterlager(java.time.LocalDate.now())) }
+    // Gatubilder (Mapillary) visas aldrig under en tur: Mapillarys villkor förbjuder användning med sväng-för-sväng-vägledning.
+    LaunchedEffect(kartlager, busy) { map.setRasterLayers(kartlager.rasterlager(java.time.LocalDate.now(), navigering = busy)) }
+    val gatubildsproxy = kartlager.gatubildsproxy(java.time.LocalDate.now(), navigering = busy)
+    LaunchedEffect(gatubildsproxy) { if (gatubildsproxy == null) graph.gatubilder.stang() }
     LaunchedEffect(mapData) {
         map.setRoute(mapData.routeLine)
         map.setDestination(mapData.destination ?: proposal?.plan?.destination)
@@ -307,7 +311,12 @@ fun GuideScreen(graph: AppGraph, map: MapController, onRequestLocation: () -> Un
     // I ritläget med Punkter blir ett kort tryck på kartan en ny punkt.
     val tap by rememberUpdatedState<(GeoPoint) -> Boolean> { point ->
         val d = drawing
-        if (d != null && d.verktyg == RitVerktyg.PUNKTER && !safety.emergencyActive) { d.punkter.add(point); true } else false
+        if (d != null && d.verktyg == RitVerktyg.PUNKTER && !safety.emergencyActive) {
+            d.punkter.add(point); true
+        } else if (d == null && gatubildsproxy != null && !busy && !safety.emergencyActive && proposal == null) {
+            // Med Mapillary-lagret på visar ett tryck närmaste gatubild (bara när användaren själv trycker).
+            graph.gatubilder.visaNara(point, gatubildsproxy); true
+        } else false
     }
     LaunchedEffect(Unit) {
         map.onFollowingChanged = { following = it }
@@ -337,7 +346,7 @@ fun GuideScreen(graph: AppGraph, map: MapController, onRequestLocation: () -> Un
             drawing?.let { if (!safety.emergencyActive && proposal == null) DrawingOverlay(it, map) }
 
             Text(
-                (listOf("© OpenStreetMap contributors") + kartlager.upphov(java.time.LocalDate.now())).distinct().joinToString("\n"),
+                (listOf("© OpenStreetMap contributors") + kartlager.upphov(java.time.LocalDate.now(), navigering = busy)).distinct().joinToString("\n"),
                 color = GuideColors.OnSurfaceVariant, fontSize = 11.sp,
                 modifier = Modifier.align(Alignment.TopEnd).padding(8.dp).background(GuideColors.Background.copy(alpha = 0.6f)).padding(horizontal = 6.dp, vertical = 2.dp),
             )
@@ -544,6 +553,7 @@ fun GuideScreen(graph: AppGraph, map: MapController, onRequestLocation: () -> Un
         )
         null -> {}
     }
+    gatubild?.let { vy -> GatubildDialog(vy, onBladdra = { graph.gatubilder.bladdra(it) }, onDismiss = { graph.gatubilder.stang() }) }
     sourceOf?.let { tail -> SourceDialog(tail, graph.archive.get(tail.lineId), onDismiss = { sourceOf = null }) }
     pendingSave?.let { save ->
         NameDialog(

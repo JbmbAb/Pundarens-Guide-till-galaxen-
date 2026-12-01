@@ -1,11 +1,13 @@
 """Tester för kartproxyn utan nät: python3 -m unittest tools/kartproxy/test_kartproxy.py"""
 import datetime
+import json
 import os
 import sys
 import tempfile
 import threading
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(__file__))
@@ -117,6 +119,128 @@ class Test(unittest.TestCase):
             proxy = kp.Proxy(falsk_token(), cache_dir=inte_mapp, hamta=Uppstrom(), idag=lambda: datetime.date(2026, 12, 1))
             typ, data, cache = proxy.ruta("/lm/topowebb/14/8857/4654.png")
             self.assertEqual((typ, data, cache), ("image/png", b"\x89PNGbild", "miss"))
+
+
+MLY_TOKEN = "MLY|1234567890|hemligmapillarytoken"
+
+
+class FalskMapillary:
+    """Svarar som Mapillary: Graph API och rutor. Sparar anropen för att kontrollera var token hamnar."""
+
+    def __init__(self):
+        self.anrop = []
+
+    def __call__(self, url, huvud):
+        self.anrop.append((url, dict(huvud)))
+        u = urllib.parse.urlsplit(url)
+        q = urllib.parse.parse_qs(u.query)
+        if u.netloc == "tiles.mapillary.com":
+            return 200, "application/x-protobuf", b"\x1a\x05mvt!!"
+        if u.netloc == "bilder.example":
+            return 200, "image/jpeg", b"\xff\xd8jpeg"
+        if u.path == "/images":
+            nara = {"id": "111", "captured_at": 1722334892000, "creator": {"username": "fotografA"}, "sequence": "SEQ1",
+                    "geometry": {"type": "Point", "coordinates": [14.6150, 61.1201]}, "compass_angle": 90.0}
+            langre = dict(nara, id="222", geometry={"type": "Point", "coordinates": [14.6150, 61.1204]})
+            utanfor = dict(nara, id="333", geometry={"type": "Point", "coordinates": [14.6170, 61.1200]})
+            return 200, "application/json", json.dumps({"data": [langre, utanfor, nara]}).encode()
+        if u.path == "/image_ids":
+            return 200, "application/json", json.dumps({"data": [{"id": "100"}, {"id": "111"}, {"id": "222"}, {"id": "x;y"}]}).encode()
+        if u.path == "/111":
+            if q.get("fields") == ["thumb_1024_url"]:
+                return 200, "application/json", json.dumps({"thumb_1024_url": "https://bilder.example/111.jpg", "id": "111"}).encode()
+            return 200, "application/json", json.dumps({"id": "111", "captured_at": 1722334892000, "creator": {"username": "fotografA"},
+                                                         "sequence": "SEQ1", "geometry": {"coordinates": [14.6150, 61.1201]}}).encode()
+        return 404, "text/plain", b""
+
+
+class TestMapillary(unittest.TestCase):
+    def _server(self, mly):
+        proxy = kp.Proxy(falsk_token(), cache_dir=None, hamta=Uppstrom(), idag=lambda: datetime.date(2026, 12, 1), mapillary=mly)
+        srv = kp.ThreadingHTTPServer(("127.0.0.1", 0), kp.gor_handler(proxy))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        return srv, f"http://127.0.0.1:{srv.server_address[1]}"
+
+    def test_vagar_svar_och_att_token_aldrig_lamnar_proxyn(self):
+        upp = FalskMapillary()
+        srv, bas = self._server(kp.Mapillary(MLY_TOKEN, hamta=upp))
+        try:
+            svar = {}
+            for vag in ["/mly/tiles/14/8857/4654.mvt", "/mly/nara?lat=61.1200&lon=14.6150", "/mly/bild/111", "/mly/bild/111.jpg", "/mly/sekvens/SEQ1", "/halsa"]:
+                with urllib.request.urlopen(bas + vag) as r:
+                    kropp, huvud = r.read(), str(r.headers)
+                self.assertNotIn(MLY_TOKEN.encode(), kropp, vag)
+                self.assertNotIn(MLY_TOKEN, huvud, vag)
+                svar[vag] = (r.headers.get("Content-Type"), kropp)
+        finally:
+            srv.shutdown()
+        self.assertEqual(svar["/mly/tiles/14/8857/4654.mvt"], ("application/vnd.mapbox-vector-tile", b"\x1a\x05mvt!!"))
+        nara = json.loads(svar["/mly/nara?lat=61.1200&lon=14.6150"][1])["bild"]
+        # Närmaste inom radien väljs, oavsett ordningen i svaret; den utanför 60 m tas aldrig.
+        self.assertEqual(nara["id"], "111")
+        self.assertEqual(nara["fotograf"], "fotografA")
+        self.assertEqual(nara["tagen"], "2024-07-30T10:21:32Z")
+        self.assertEqual(nara["licens"], "CC BY-SA 4.0")
+        self.assertEqual(nara["sida"], "https://www.mapillary.com/app/?pKey=111")
+        self.assertEqual(json.loads(svar["/mly/sekvens/SEQ1"][1]), {"sekvens": "SEQ1", "bilder": ["100", "111", "222"]})
+        self.assertEqual(svar["/mly/bild/111.jpg"], ("image/jpeg", b"\xff\xd8jpeg"))
+        self.assertTrue(json.loads(svar["/halsa"][1])["mapillary"])
+        # Token går till Mapillary: i rutadressen (enda sättet för rutor) och som OAuth-huvud till Graph API.
+        for url, huvud in upp.anrop:
+            host = urllib.parse.urlsplit(url).netloc
+            if host == "graph.mapillary.com":
+                self.assertEqual(huvud.get("Authorization"), "OAuth " + MLY_TOKEN)
+                self.assertNotIn("access_token", url)
+            elif host == "tiles.mapillary.com":
+                self.assertIn("access_token=", url)
+            else:
+                self.assertEqual(host, "bilder.example")
+                self.assertNotIn("Authorization", huvud)
+                self.assertNotIn("access_token", url)
+
+    def test_utan_token_svarar_503_och_ogiltiga_vagar_404(self):
+        srv, bas = self._server(None)
+        try:
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                urllib.request.urlopen(bas + "/mly/tiles/1/0/0.mvt")
+            self.assertEqual(e.exception.code, 503)
+        finally:
+            srv.shutdown()
+        srv, bas = self._server(kp.Mapillary(MLY_TOKEN, hamta=FalskMapillary()))
+        try:
+            for vag, kod in [("/mly/tiles/15/0/0.mvt", 404), ("/mly/tiles/2/4/0.mvt", 404), ("/mly/bild/abc", 404),
+                             ("/mly/bild/1;rm", 404), ("/mly/nara?lat=x&lon=1", 400), ("/mly/nara?lat=89&lon=1", 400), ("/mly/annat", 404)]:
+                with self.assertRaises(urllib.error.HTTPError, msg=vag) as e:
+                    urllib.request.urlopen(bas + vag)
+                self.assertEqual(e.exception.code, kod, vag)
+        finally:
+            srv.shutdown()
+
+    def test_ingen_bild_i_narheten(self):
+        mly = kp.Mapillary(MLY_TOKEN, hamta=lambda url, h: (200, "application/json", b'{"data": []}'))
+        self.assertEqual(mly.nara(60.0, 0.0), {"bild": None})
+
+    def test_fel_tokenform_stoppar_utan_att_visa_vardet(self):
+        for dalig in ["", "kort", "MLY|med mellanslag|1234567890123"]:
+            with self.assertRaises(SystemExit) as e:
+                kp.Mapillary(dalig)
+            if dalig:
+                self.assertNotIn(dalig, str(e.exception))
+
+    def test_loggen_visar_inte_var_anvandaren_tryckte(self):
+        import io
+        upp = FalskMapillary()
+        srv, bas = self._server(kp.Mapillary(MLY_TOKEN, hamta=upp))
+        gammal, sys.stderr = sys.stderr, io.StringIO()
+        try:
+            urllib.request.urlopen(bas + "/mly/nara?lat=61.1200&lon=14.6150").read()
+            logg = sys.stderr.getvalue()
+        finally:
+            sys.stderr = gammal
+            srv.shutdown()
+        self.assertIn("/mly/nara?…", logg)
+        self.assertNotIn("61.12", logg)
+        self.assertNotIn(MLY_TOKEN, logg)
 
 
 if __name__ == "__main__":

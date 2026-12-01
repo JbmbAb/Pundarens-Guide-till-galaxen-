@@ -97,4 +97,34 @@ class KatalogTest {
         fel("""{"version":2,"lager":[]}""", "version")
         fel(ettLager { "$it,$it" }, "dubbla")
     }
+
+    @Test fun `Mapillary är ett vektorlager via proxyn, bara online, med visare och utan nyckel`() {
+        val m = katalog.lager("mapillary")!!
+        assertEquals(Lagertyp.VEKTOR, m.typ)
+        assertEquals(Gatubilder.MAPILLARY, m.visare)
+        assertTrue(m.kraverProxy)
+        assertFalse(m.mall!!.contains("mapillary.com"))
+        assertEquals("https://mimer.example.ts.net/mly/tiles/{z}/{x}/{y}.mvt", Adresser.mapLibreMall(m, "https://mimer.example.ts.net/", null))
+        assertEquals(null, Adresser.mapLibreMall(m, null, null))
+        assertFalse(m.offline.status == OfflineStatus.TILLATEN)
+        assertTrue(m.upphov.contains("Mapillary") && m.upphov.contains("CC BY-SA 4.0"))
+        val env = System.getenv("MAPILLARY_TOKEN")
+        if (!env.isNullOrBlank()) assertFalse(text.contains(env))
+    }
+
+    @Test fun `vektorlager får aldrig vara tillåtna offline och måste ha en känd visare`() {
+        fun lager(offline: String, visare: String?) = """{"version":1,"verifierad":"2026-12-01","lager":[{"id":"v","titel":"V","utgivare":"U","grupp":"overlagg",
+            "typ":"vektor","mall":"{proxy}/v/{z}/{x}/{y}.mvt","kraverProxy":true,"zoom":[0,14],"snittBytePerRuta":1,"upphov":"U",
+            ${visare?.let { "\"visare\":\"$it\"," } ?: ""}
+            "licens":{"namn":"L","url":"https://x","kalla":"https://x"},"offline":{"status":"$offline","grund":"g","kalla":"https://x"},
+            "verifiering":{"status":"ACCEPT","http":200,"datum":"2026-12-01","metod":"m"}}]}"""
+        assertEquals(Lagertyp.VEKTOR, Katalog.parse(lager("NOT_VERIFIED", "mapillary")).lager.single().typ)
+        for ((offline, visare) in listOf("TILLATEN" to "mapillary", "NOT_VERIFIED" to null, "FORBJUDEN" to "okand")) {
+            try {
+                Katalog.parse(lager(offline, visare)); fail("$offline/$visare borde vägras")
+            } catch (e: Katalogfel) {
+                assertTrue(e.message!!, e.message!!.startsWith("v:"))
+            }
+        }
+    }
 }

@@ -25,6 +25,7 @@ object OfflineGrind {
 
     fun prova(plan: Nedladdningsplan, idag: LocalDate, proxy: String?): Grindbesked {
         val l = plan.lager
+        if (l.typ == Lagertyp.VEKTOR) return Grindbesked.Nekad("${l.titel}: vektorlager kan inte laddas ner")
         when (l.offline.status) {
             OfflineStatus.FORBJUDEN -> return Grindbesked.Nekad("${l.titel}: nedladdning är inte tillåten (${l.offline.grund})")
             OfflineStatus.NOT_VERIFIED -> return Grindbesked.Nekad("${l.titel}: villkoren för nedladdning är inte verifierade")

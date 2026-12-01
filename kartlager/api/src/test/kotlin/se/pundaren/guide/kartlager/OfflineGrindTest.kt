@@ -45,4 +45,8 @@ class OfflineGrindTest {
         nekad(OfflineGrind.prova(Nedladdningsplan(katalog.lager("lm-topowebb")!!, null, orsa, 10..16), idag, proxy), "utanför")
         nekad(OfflineGrind.prova(Nedladdningsplan(katalog.lager("sgu-jordarter")!!, null, Omrade.F03, 8..15), idag, null), "för många")
     }
+
+    @Test fun `Mapillary kan aldrig laddas ner`() {
+        nekad(OfflineGrind.prova(Nedladdningsplan(katalog.lager("mapillary")!!, null, orsa, 12..14), idag, proxy), "vektorlager")
+    }
 }

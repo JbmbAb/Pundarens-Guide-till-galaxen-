@@ -96,6 +96,8 @@ class AppGraph(context: Context) : AutoCloseable {
 
     /** Kartlagren (etapp 5): katalog, val, upphov och valbar nedladdning för offline. */
     val kartlager = KartlagerController(app, scope, log::line)
+    /** Gatubilder från Mapillary via ägarens kartproxy (etapp 5). */
+    val gatubilder = GatubildController(scope, log::line)
 
     /** Bara en verklig position med känd noggrannhet får delas. En provtur delar ingenting. */
     private fun convoyFix(): OwnFix? {
@@ -231,6 +233,7 @@ class AppGraph(context: Context) : AutoCloseable {
 
     override fun close() {
         kartlager.close()
+        gatubilder.stang()
         scope.cancel()
         navigator.close()
         voice.close()
@@ -238,5 +241,5 @@ class AppGraph(context: Context) : AutoCloseable {
 }
 
 object BuildInfo {
-    const val VERSION = "0.9.2-kartlager"
+    const val VERSION = "0.10-mapillary"
 }
