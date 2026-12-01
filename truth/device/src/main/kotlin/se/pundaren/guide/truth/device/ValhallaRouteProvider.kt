@@ -26,15 +26,45 @@ internal class ValhallaRouteProvider(
     /** Färdsättet för nästa ruttfråga. v1: till fots eller som passagerare (F-05). */
     @Volatile var travelMode: TravelMode = TravelMode.FOOT
 
+    /**
+     * Frågan vid omräkning för en rutt med egna val (färdsätt, undvik, föredra). Utan den räknas om med
+     * standardfrågan för [travelMode]. Ferrostar räknar om mot de återstående punkterna.
+     */
+    @Volatile var recalcRequest: ((List<GeoPoint>) -> String)? = null
+
     private val parser = createOsrmResponseParser(6u)
 
+    /** En färdig ruttfråga (OSRM-format) mot valhalla-mobile. Svaret är rå OSRM-JSON. */
+    suspend fun routeRawJson(request: String): String = withContext(Dispatchers.IO) { timed("RUTT (ritad)") { valhalla.routeRaw(request) } }
+
+    /** Kartmatchning (`trace_route`) mot valhalla-mobile. Svaret är rå OSRM-JSON. */
+    suspend fun traceRawJson(request: String): String = withContext(Dispatchers.IO) { timed("KARTMATCHNING") { valhalla.traceRouteRaw(request) } }
+
+    /** Läser ett OSRM-svar med Ferrostars egen parser, samma som för vanliga rutter. */
+    fun parse(osrm: String): Route = parser.parseResponse(osrm.toByteArray()).firstOrNull() ?: error("Ingen rutt i svaret")
+
+    private inline fun timed(what: String, block: () -> String): String {
+        val started = System.nanoTime()
+        val answer = block()
+        log("$what: ${(System.nanoTime() - started) / 1_000_000} ms i valhalla-mobile, ${answer.length} tecken")
+        return answer
+    }
+
+    /** Ferrostar frågar här, både vid start och vid omräkning. En ritad rutt bär sin egen omräkningsfråga. */
     override suspend fun getRoutes(userLocation: UserLocation, waypoints: List<Waypoint>): List<Route> =
+        routes(userLocation, waypoints, recalcRequest)
+
+    /** En vanlig rutt med färdsättets standardfråga, oavsett vilken rutt som körs just nu. */
+    suspend fun plainRoutes(userLocation: UserLocation, waypoints: List<Waypoint>): List<Route> =
+        routes(userLocation, waypoints, null)
+
+    private suspend fun routes(userLocation: UserLocation, waypoints: List<Waypoint>, custom: ((List<GeoPoint>) -> String)?): List<Route> =
         withContext(Dispatchers.IO) {
             val points = listOf(GeoPoint(userLocation.coordinates.lat, userLocation.coordinates.lng)) +
                 waypoints.map { GeoPoint(it.coordinate.lat, it.coordinate.lng) }
             val costing = costing(travelMode)
             val started = System.nanoTime()
-            val answer = valhalla.routeRaw(routeRequest(points, costing))
+            val answer = valhalla.routeRaw(custom?.invoke(points) ?: routeRequest(points, costing))
             val millis = (System.nanoTime() - started) / 1_000_000
             val routes = parser.parseResponse(answer.toByteArray())
             log(
@@ -77,7 +107,11 @@ internal class ValhallaRouteProvider(
         }
 
     companion object {
-        fun costing(mode: TravelMode): String = if (mode == TravelMode.FOOT) "pedestrian" else "auto"
+        fun costing(mode: TravelMode): String = when (mode) {
+            TravelMode.FOOT -> "pedestrian"
+            TravelMode.BICYCLE -> "bicycle"
+            else -> "auto"
+        }
 
         private fun location(p: GeoPoint) = JSONObject().put("lat", p.lat).put("lon", p.lon)
 
