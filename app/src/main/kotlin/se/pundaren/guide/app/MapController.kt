@@ -32,7 +32,8 @@ import kotlin.math.ceil
 /**
  * Kartan: MapLibre med den lokala PMTiles-filen (`pmtiles://file://`, T-01 och T-02) och en av tre
  * stilfiler över samma data. Allt som ritas här är sanningsdata: rutten, positionen, målet och
- * ortnamnen ur offlinepaketet. MapLibre körs frånkopplat och hämtar aldrig något.
+ * ortnamnen ur offlinepaketet. MapLibre körs frånkopplat och hämtar ingenting, utom när ägaren har
+ * slagit på ett kartlager som strömmas online (etapp 5, [RasterRitare]).
  *
  * Stilarna har inga textlager (inga glyfer följer med). Ortnamnen ritas därför som bilder som
  * skapas på enheten först när kartan ber om dem.
@@ -53,6 +54,8 @@ class MapController(private val context: Context, private val log: (String) -> U
     private var peerFreshness: Freshness = Freshness.FRESH
     private var destination: GeoPoint? = null
     private var places: PlaceIndex = PlaceIndex.EMPTY
+    /** Kartlagren (etapp 5). Ligger under spåret och rutten; kopplar bara in nätet för online-lager. */
+    private val raster = RasterRitare(log)
 
     // Ritade lager (etapp 5, ruttritning). Allt är användarens egna linjer, ritade i egna färger
     // och streckade, så att de aldrig kan förväxlas med kartdata eller den räknade rutten.
@@ -174,11 +177,26 @@ class MapController(private val context: Context, private val log: (String) -> U
             s.addLayer(CircleLayer("position-punkt", SRC_POSITION).withProperties(
                 PropertyFactory.circleColor("#ffffff"), PropertyFactory.circleRadius(8f),
                 PropertyFactory.circleStrokeColor("#000000"), PropertyFactory.circleStrokeWidth(3f)))
+            raster.rita(s, "spar-kant")
             log("KARTA stil ${which.title} laddad, källa pmtiles://file://…/${file.name}")
             redraw()
             if (first) position?.let { m.moveCamera(CameraUpdateFactory.newLatLngZoom(LatLng(it.lat, it.lon), 12.5)) }
         }
     }
+
+    /** Kartlagren som ska ritas, nedersta först (KartlagerController). */
+    fun setRasterLayers(lager: List<Rasterlager>) {
+        raster.satt(lager)
+        style?.let { raster.rita(it, "spar-kant") }
+    }
+
+    /** Det synliga området, för nedladdning av kartlager. */
+    fun visibleArea(): se.pundaren.guide.kartlager.Omrade? {
+        val b = map?.projection?.visibleRegion?.latLngBounds ?: return null
+        return runCatching { se.pundaren.guide.kartlager.Omrade(b.longitudeWest, b.latitudeSouth, b.longitudeEast, b.latitudeNorth) }.getOrNull()
+    }
+
+    fun zoomLevel(): Double? = map?.cameraPosition?.zoom
 
     private var startCamera: CameraPosition? = null
     private var startApplied = false

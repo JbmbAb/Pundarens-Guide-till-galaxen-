@@ -2,9 +2,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Nätverk bara för Convoy (ägarbeslut 2026-11-21, beslutsloggen avsnitt 12). Den enda koden som
-         öppnar en förbindelse är :convoy:http, och bara mot reläet över https. Navigering, karta, röst
-         och Guiden fungerar utan nät: MapLibre är satt i frånkopplat läge (MapController), och
+    <!-- Nätverk för Convoy (ägarbeslut 2026-11-21, beslutsloggen avsnitt 12) och för kartlager
+         (ägarbeslut 2026-12-01: online som standard, nedladdning för offline som möjlighet; att bekräfta
+         i PR:en). Koden som öppnar förbindelser är :convoy:http (reläet) och :kartlager:http (nedladdning
+         av kartrutor), båda bara över https. MapLibre är frånkopplat (MapController) tills ägaren slår på
+         ett online-lager (RasterRitare). Navigering, offlinekarta, röst och Guiden fungerar utan nät, och
          arkitekturtestet fäller bygget om någon annan modul börjar använda nätet.
          ACCESS_NETWORK_STATE ger bara läsning av nätstatus, och utan den kraschar MapLibres
          ConnectivityReceiver (etapp2-protokollet, E2-D6). -->

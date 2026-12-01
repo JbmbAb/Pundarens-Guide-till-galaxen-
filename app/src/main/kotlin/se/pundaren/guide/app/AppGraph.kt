@@ -91,8 +91,11 @@ class AppGraph(context: Context) : AutoCloseable {
     /** Expeditionsprotokollet (etapp 5). Fakta ur händelsebussen, satir ur det Guiden faktiskt sa. */
     val protocols = ProtocolKeeper(File(app.getExternalFilesDir(null) ?: app.filesDir, "protokoll"), log::line)
 
-    /** Convoy för två (etapp 6). Det enda i appen som använder nätet. */
+    /** Convoy för två (etapp 6). Använder nätet, liksom kartlagren nedan när ägaren slår på dem. */
     val convoy = ConvoyController(scope, ::convoyFix, log::line)
+
+    /** Kartlagren (etapp 5): katalog, val, upphov och valbar nedladdning för offline. */
+    val kartlager = KartlagerController(app, scope, log::line)
 
     /** Bara en verklig position med känd noggrannhet får delas. En provtur delar ingenting. */
     private fun convoyFix(): OwnFix? {
@@ -227,6 +230,7 @@ class AppGraph(context: Context) : AutoCloseable {
     }
 
     override fun close() {
+        kartlager.close()
         scope.cancel()
         navigator.close()
         voice.close()
@@ -234,5 +238,5 @@ class AppGraph(context: Context) : AutoCloseable {
 }
 
 object BuildInfo {
-    const val VERSION = "0.8-ruttritning"
+    const val VERSION = "0.9.2-kartlager"
 }
