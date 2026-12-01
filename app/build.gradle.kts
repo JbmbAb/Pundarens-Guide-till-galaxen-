@@ -61,6 +61,11 @@ val kopieraArkiv = tasks.register<KopieraTillgangar>("kopieraArkiv") {
     )
     underkatalog.set("arkiv")
 }
+// Kartlagerkatalogen (etapp 5) har en enda källa: data/kartlager/katalog.json.
+val kopieraKartlager = tasks.register<KopieraTillgangar>("kopieraKartlager") {
+    kallor.from(rootProject.layout.projectDirectory.dir("data").file("kartlager/katalog.json"))
+    underkatalog.set("kartlager")
+}
 val kopieraPaket = tasks.register<KopieraTillgangar>("kopieraPaket") {
     if (paketKatalog != null) kallor.from(fileTree(paketKatalog) { include("*") })
     underkatalog.set("paket")
@@ -68,6 +73,7 @@ val kopieraPaket = tasks.register<KopieraTillgangar>("kopieraPaket") {
 androidComponents {
     onVariants { variant ->
         variant.sources.assets?.addGeneratedSourceDirectory(kopieraArkiv, KopieraTillgangar::utKatalog)
+        variant.sources.assets?.addGeneratedSourceDirectory(kopieraKartlager, KopieraTillgangar::utKatalog)
         if (paketKatalog != null) variant.sources.assets?.addGeneratedSourceDirectory(kopieraPaket, KopieraTillgangar::utKatalog)
     }
 }
@@ -87,6 +93,8 @@ dependencies {
     implementation(project(":encyclopedia"))
     implementation(project(":convoy:api"))
     implementation(project(":convoy:http"))
+    implementation(project(":kartlager:api"))
+    implementation(project(":kartlager:http"))
 
     // Convoy: QR-koden ritas och läses med ZXing (Apache 2.0), kamerabilden kommer från CameraX (AOSP).
     implementation(libs.zxing.core)

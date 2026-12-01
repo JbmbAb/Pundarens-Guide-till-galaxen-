@@ -78,7 +78,7 @@ private data class Proposal(
 )
 
 /** Panelerna som kan ligga över kartan, en i taget. */
-private enum class Sheet { DESTINATION, IMPROBABILITY, SNACKS, WRONG_QUESTION, PROTOCOL, HOME, ENCYCLOPEDIA, CONVOY }
+private enum class Sheet { DESTINATION, IMPROBABILITY, SNACKS, WRONG_QUESTION, PROTOCOL, HOME, ENCYCLOPEDIA, CONVOY, KARTLAGER }
 
 /**
  * Huvudskärmen. Uppifrån och ned: sanningsremsan (sant, turkost), kartan, och ovanpå kartan
@@ -103,6 +103,7 @@ fun GuideScreen(graph: AppGraph, map: MapController, onRequestLocation: () -> Un
     val shownTail by graph.stage.shown.collectAsState()
     val settings by graph.settings.value.collectAsState()
     val protocol by graph.protocols.view.collectAsState()
+    val kartlager by graph.kartlager.state.collectAsState()
     val scope = rememberCoroutineScope()
 
     var sheet by remember { mutableStateOf<Sheet?>(null) }
@@ -162,6 +163,8 @@ fun GuideScreen(graph: AppGraph, map: MapController, onRequestLocation: () -> Un
         }
     }
     LaunchedEffect(places) { map.setPlaces(places) }
+    // Kartlagren (etapp 5) ritas under sanningsdatan. Upphovet för det som syns står alltid på kartan.
+    LaunchedEffect(kartlager) { map.setRasterLayers(kartlager.rasterlager(java.time.LocalDate.now())) }
     LaunchedEffect(mapData) {
         map.setRoute(mapData.routeLine)
         map.setDestination(mapData.destination ?: proposal?.plan?.destination)
@@ -206,7 +209,7 @@ fun GuideScreen(graph: AppGraph, map: MapController, onRequestLocation: () -> Un
             AndroidView(factory = { map.view }, modifier = Modifier.fillMaxSize())
 
             Text(
-                "© OpenStreetMap contributors",
+                (listOf("© OpenStreetMap contributors") + kartlager.upphov(java.time.LocalDate.now())).distinct().joinToString("\n"),
                 color = GuideColors.OnSurfaceVariant, fontSize = 11.sp,
                 modifier = Modifier.align(Alignment.TopEnd).padding(8.dp).background(GuideColors.Background.copy(alpha = 0.6f)).padding(horizontal = 6.dp, vertical = 2.dp),
             )
@@ -295,6 +298,7 @@ fun GuideScreen(graph: AppGraph, map: MapController, onRequestLocation: () -> Un
                         PillButton(settings.mapStyle.title) {
                             graph.settings.update { it.copy(mapStyle = MapStyle.entries[(it.mapStyle.ordinal + 1) % MapStyle.entries.size]) }
                         }
+                        PillButton("Kartlager") { sheet = Sheet.KARTLAGER }
                         if (!following) PillButton("Centrera") { map.recenter() }
                         if (!navigator.hasLocationPermission()) PillButton("Tillåt position") { onRequestLocation() }
                         PillButton("Protokoll") { sheet = Sheet.PROTOCOL }
@@ -360,6 +364,7 @@ fun GuideScreen(graph: AppGraph, map: MapController, onRequestLocation: () -> Un
             onNewTrack = { navigator.newTrack() },
             onDismiss = { sheet = null },
         )
+        Sheet.KARTLAGER -> KartlagerPanel(graph.kartlager, synligt = { map.visibleArea() }, zoom = { map.zoomLevel() }, onDismiss = { sheet = null })
         Sheet.CONVOY -> ConvoyDialog(graph, own = mapData.position, onShowPeer = { map.showPoint(it) }, onDismiss = { sheet = null })
         Sheet.ENCYCLOPEDIA -> EncyclopediaDialog(
             graph = graph, position = mapData.position.takeIf { !simulating && position.quality != PositionQuality.LOST }, places = places,

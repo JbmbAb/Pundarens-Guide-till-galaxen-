@@ -35,6 +35,10 @@ val allowedProjectEdges: Map<String, Set<String>> = mapOf(
     ":convoy:api" to emptySet(),
     // Transporten mot reläet: vanliga HTTP-anrop ur JDK:n, inget nätverksbibliotek.
     ":convoy:http" to setOf(":convoy:api"),
+    // Kartlager (etapp 5): katalog, lagerval och licensgrind, ren Kotlin utan nät.
+    ":kartlager:api" to emptySet(),
+    // Hämtning av kartrutor för valbar offlinenedladdning: vanliga HTTP-anrop ur JDK:n, bara https.
+    ":kartlager:http" to setOf(":kartlager:api"),
     // Encyklopedin: egna fältanteckningar (med plats) och arkivets godkända lexikon.
     ":encyclopedia" to setOf(":truth:api", ":archive:api"),
     // Sanningskärnans Android-adaptrar: valhalla-mobile, Ferrostar, position, batteri.
@@ -45,6 +49,7 @@ val allowedProjectEdges: Map<String, Set<String>> = mapOf(
     ":app" to setOf(
         ":truth:api", ":truth:core", ":truth:device", ":engine:api", ":engine", ":archive:api", ":archive:core",
         ":safetygate", ":conductor", ":voice", ":babel", ":encyclopedia", ":convoy:api", ":convoy:http",
+        ":kartlager:api", ":kartlager:http",
     ),
     // Testmodulen får se allt rent, men bara i testkonfigurationer.
     ":verification:architecture" to setOf(

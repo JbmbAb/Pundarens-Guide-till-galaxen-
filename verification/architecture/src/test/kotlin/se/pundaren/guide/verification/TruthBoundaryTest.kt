@@ -107,7 +107,7 @@ class TruthBoundaryTest {
         }
     }
 
-    @Test fun `nätet används bara av Convoy-transporten, bara över https, och kartan är frånkopplad`() {
+    @Test fun `nätet används bara av Convoy-transporten och kartlagren, bara över https, och kartan är frånkopplad som standard`() {
         val skipped = setOf(".git", "build", ".gradle", "docs", "data", ".kotlin", "lokalt", "prototyp")
         val manifests = root.walkTopDown().onEnter { it.name !in skipped }.filter { it.name == "AndroidManifest.xml" }.toList()
         assertTrue("manifesten hittas", manifests.size >= 3)
@@ -119,18 +119,34 @@ class TruthBoundaryTest {
         )
         assertTrue(root.resolve("app/src/main/AndroidManifest.xml").readText().contains("""android:usesCleartextTraffic="false""""))
 
-        // Ingen annan källkod än :convoy:http öppnar en nätförbindelse.
+        // Ingen annan källkod än :convoy:http och :kartlager:http öppnar en nätförbindelse (kartlagren:
+        // ägarbeslut 2026-12-01, "Möjlighet att nyttja samtliga kartlager som är godkända och tillgängliga").
         val network = Regex("""HttpURLConnection|HttpsURLConnection|java\.net\.Socket|java\.net\.http|okhttp3|io\.ktor|\.toURL\(\)|\.openConnection\(|\bURL\(""")
         val users = root.walkTopDown().onEnter { it.name !in skipped && it.name != "test" }
             .filter { it.extension == "kt" && it.invariantSeparatorsPath.contains("/src/main/") }
             .filter { network.containsMatchIn(it.readText()) }
             .map { it.relativeTo(root).invariantSeparatorsPath }.toList()
-        assertEquals(listOf("convoy/http/src/main/kotlin/se/pundaren/guide/convoy/http/RelayClient.kt"), users)
+        assertEquals(
+            listOf(
+                "convoy/http/src/main/kotlin/se/pundaren/guide/convoy/http/RelayClient.kt",
+                "kartlager/http/src/main/kotlin/se/pundaren/guide/kartlager/http/HttpsHamtare.kt",
+            ),
+            users.sorted(),
+        )
+        assertTrue(root.resolve("kartlager/http/src/main/kotlin/se/pundaren/guide/kartlager/http/HttpsHamtare.kt").readText().contains("""startsWith("https://")"""))
 
         // Appen godtar bara ett relä med https, och kartbiblioteket hämtar aldrig något.
         val controller = root.resolve("app/src/main/kotlin/se/pundaren/guide/app/ConvoyController.kt").readText()
         assertTrue(Regex("""startsWith\("https://"\)""").findAll(controller).count() >= 2)
         assertTrue(root.resolve("app/src/main/kotlin/se/pundaren/guide/app/MapController.kt").readText().contains("MapLibre.setConnected(false)"))
+        // Kartan kopplas bara in när ett påslaget kartlager strömmas online, och bara från RasterRitare.
+        val connect = Regex("""MapLibre\.setConnected\(""")
+        val connectUsers = root.walkTopDown().onEnter { it.name !in skipped && it.name != "test" }
+            .filter { it.extension == "kt" && it.invariantSeparatorsPath.contains("/src/main/") && connect.containsMatchIn(it.readText()) }
+            .map { it.relativeTo(root).invariantSeparatorsPath }.sorted().toList()
+        assertEquals(listOf("app/src/main/kotlin/se/pundaren/guide/app/MapController.kt", "app/src/main/kotlin/se/pundaren/guide/app/RasterRitare.kt"), connectUsers)
+        val ritare = root.resolve("app/src/main/kotlin/se/pundaren/guide/app/RasterRitare.kt").readText()
+        assertTrue(ritare.contains("val online = nya.any { it.online }") && ritare.contains("MapLibre.setConnected(online)"))
     }
 
     @Test fun `kartstilarna har samma lager, inga nätadresser och ingen sanningsfärg`() {

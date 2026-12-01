@@ -32,6 +32,8 @@ include(
     ":convoy:api",
     ":convoy:http",
     ":encyclopedia",
+    ":kartlager:api",
+    ":kartlager:http",
     ":verification:architecture",
 )
 
