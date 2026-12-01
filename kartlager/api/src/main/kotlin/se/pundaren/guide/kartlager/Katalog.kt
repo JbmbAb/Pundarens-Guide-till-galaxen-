@@ -19,7 +19,8 @@ enum class Verifieringsstatus { ACCEPT, REVISE, REJECT, NOT_VERIFIED, MISSING }
 
 enum class Grupp { BAKGRUND, OVERLAGG }
 
-enum class Lagertyp { XYZ, WMS }
+/** XYZ och WMS är rasterbilder. VEKTOR är vektorrutor (Mapillary-täckning) som ritas som linjer och punkter. */
+enum class Lagertyp { XYZ, WMS, VEKTOR }
 
 data class Licens(val namn: String, val url: String, val kalla: String)
 
@@ -58,6 +59,8 @@ data class Kartlager(
     val offline: OfflineBesked,
     val ar: List<Arval>,
     val verifiering: Verifiering,
+    /** Visare som öppnas vid tryck på kartan när lagret är på, t.ex. "mapillary" (gatubilder). */
+    val visare: String? = null,
 ) {
     val harArval: Boolean get() = ar.isNotEmpty()
     val bildtyp: Bildtyp get() = if (format.contains("jpeg") || mall?.endsWith(".jpg") == true) Bildtyp.JPEG else Bildtyp.PNG
@@ -75,6 +78,8 @@ data class Katalog(val version: Int, val verifierad: String, val lager: List<Kar
 
     companion object {
         private val json = Json { ignoreUnknownKeys = true }
+        /** Visare som appen har. Okända vägras, så att katalogen aldrig lovar något appen inte kan visa. */
+        val KANDA_VISARE = setOf("mapillary")
 
         /** Läser katalogen. Kastar [Katalogfel] med lagrets id om något fält saknas eller är fel. */
         fun parse(text: String): Katalog {
@@ -93,6 +98,7 @@ data class Katalog(val version: Int, val verifierad: String, val lager: List<Kar
             val typ = when (val t = o.str("typ", id)) {
                 "xyz" -> Lagertyp.XYZ
                 "wms" -> Lagertyp.WMS
+                "vektor" -> Lagertyp.VEKTOR
                 else -> throw Katalogfel("$id: okänd typ $t (wmts nås som xyz via mallen)")
             }
             val grupp = when (val g = o.str("grupp", id)) {
@@ -106,7 +112,7 @@ data class Katalog(val version: Int, val verifierad: String, val lager: List<Kar
             val url = o.strOrNull("url")
             val kraverProxy = (o["kraverProxy"] as? JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: throw Katalogfel("$id: kraverProxy saknas")
             when (typ) {
-                Lagertyp.XYZ -> {
+                Lagertyp.XYZ, Lagertyp.VEKTOR -> {
                     if (mall == null || !mall.contains("{z}") || !mall.contains("{x}") || !mall.contains("{y}")) throw Katalogfel("$id: xyz-mall utan {z}/{x}/{y}")
                     if (kraverProxy != mall.startsWith("{proxy}/")) throw Katalogfel("$id: kraverProxy stämmer inte med mallen")
                     if (!kraverProxy && !mall.startsWith("https://")) throw Katalogfel("$id: bara https tillåts")
@@ -141,6 +147,12 @@ data class Katalog(val version: Int, val verifierad: String, val lager: List<Kar
                 val t = a.strOrNull("tackningOrsa") ?: "NOT_VERIFIED"
                 Arval(a.str("ar", "$id.ar"), a.str("kod", "$id.ar"), runCatching { Verifieringsstatus.valueOf(t) }.getOrElse { throw Katalogfel("$id: okänd täckning $t") })
             }.orEmpty()
+            val visare = o.strOrNull("visare")
+            if (visare != null && visare !in KANDA_VISARE) throw Katalogfel("$id: okänd visare $visare")
+            if (typ == Lagertyp.VEKTOR) {
+                if (offline.status == OfflineStatus.TILLATEN) throw Katalogfel("$id: vektorlager kan inte laddas ner (offline måste vara FORBJUDEN eller NOT_VERIFIED)")
+                if (visare == null) throw Katalogfel("$id: vektorlager kräver en visare")
+            }
             val malltext = mall ?: ""
             if (ar.isNotEmpty() != malltext.contains("{ar}")) throw Katalogfel("$id: {ar} i mallen och listan ar måste följas åt")
             val upphov = o.str("upphov", id)
@@ -154,6 +166,7 @@ data class Katalog(val version: Int, val verifierad: String, val lager: List<Kar
                 upphov = upphov, licens = licens, licensnot = o.strOrNull("licensnot"),
                 giltigTill = o.strOrNull("giltigTill")?.let { runCatching { LocalDate.parse(it) }.getOrElse { _ -> throw Katalogfel("$id: ogiltigt giltigTill $it") } },
                 giltighetsnot = o.strOrNull("giltighetsnot"), offline = offline, ar = ar, verifiering = ver,
+                visare = visare,
             )
         }
 

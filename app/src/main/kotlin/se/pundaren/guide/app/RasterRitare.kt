@@ -2,15 +2,21 @@ package se.pundaren.guide.app
 
 import org.maplibre.android.MapLibre
 import org.maplibre.android.maps.Style
+import org.maplibre.android.style.layers.CircleLayer
+import org.maplibre.android.style.layers.Layer
+import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.PropertyFactory
 import org.maplibre.android.style.layers.RasterLayer
 import org.maplibre.android.style.sources.RasterSource
 import org.maplibre.android.style.sources.TileSet
+import org.maplibre.android.style.sources.VectorSource
 
 /**
  * Ritar kartlagren (etapp 5) som rasterlager under det egna spåret, rutten och positionen, så att
  * sanningsdatan alltid ligger överst. MapLibre är frånkopplat (MapController) tills ett påslaget lager
  * strömmas online; då, och bara då, kopplas det in. Offlinepaketet och nedladdade lager läses från fil.
+ * Vektorlager (Mapillarys täckning) ritas som tunna linjer (sekvenser) och punkter (bilder), också under
+ * sanningsdatan.
  */
 internal class RasterRitare(private val log: (String) -> Unit) {
     private var lager: List<Rasterlager> = emptyList()
@@ -32,21 +38,43 @@ internal class RasterRitare(private val log: (String) -> Unit) {
     fun rita(style: Style, under: String) {
         val nyckel = lager.map { it.id to it.kalla }
         if (style === ritadStil && nyckel == ritat) {
-            lager.forEach { l -> style.getLayer(LAGER + l.id)?.setProperties(PropertyFactory.rasterOpacity(l.opacitet)) }
+            lager.forEach { l ->
+                if (l.vektor) {
+                    style.getLayer(LAGER + l.id + SEKVENS)?.setProperties(PropertyFactory.lineOpacity(l.opacitet))
+                    style.getLayer(LAGER + l.id + OVERSIKT)?.setProperties(PropertyFactory.circleOpacity(l.opacitet))
+                    style.getLayer(LAGER + l.id + BILD)?.setProperties(PropertyFactory.circleOpacity(l.opacitet))
+                } else {
+                    style.getLayer(LAGER + l.id)?.setProperties(PropertyFactory.rasterOpacity(l.opacitet))
+                }
+            }
             return
         }
         if (style === ritadStil) {
-            ritat.forEach { (id, _) -> style.removeLayer(LAGER + id); style.removeSource(KALLA + id) }
+            ritat.forEach { (id, _) ->
+                for (del in listOf("", OVERSIKT, SEKVENS, BILD)) style.removeLayer(LAGER + id + del)
+                style.removeSource(KALLA + id)
+            }
         }
+        fun lagg(layer: Layer) { if (style.getLayer(under) != null) style.addLayerBelow(layer, under) else style.addLayer(layer) }
         for (l in lager) {
+            if (l.vektor) {
+                style.addSource(VectorSource(KALLA + l.id, TileSet("2.2.0", l.kalla).apply { minZoom = l.minZoom.toFloat(); maxZoom = l.maxZoom.toFloat() }))
+                // Mapillarys rutor: "overview" (z0–5), "sequence" (z6–14), "image" (z14).
+                lagg(CircleLayer(LAGER + l.id + OVERSIKT, KALLA + l.id).withSourceLayer("overview").withProperties(
+                    PropertyFactory.circleRadius(2f), PropertyFactory.circleColor(MAPILLARY_GRON), PropertyFactory.circleOpacity(l.opacitet)))
+                lagg(LineLayer(LAGER + l.id + SEKVENS, KALLA + l.id).withSourceLayer("sequence").withProperties(
+                    PropertyFactory.lineWidth(2f), PropertyFactory.lineColor(MAPILLARY_GRON), PropertyFactory.lineOpacity(l.opacitet)))
+                lagg(CircleLayer(LAGER + l.id + BILD, KALLA + l.id).withSourceLayer("image").withProperties(
+                    PropertyFactory.circleRadius(3f), PropertyFactory.circleColor(MAPILLARY_GRON), PropertyFactory.circleOpacity(l.opacitet)).apply { minZoom = 15f })
+                continue
+            }
             val kalla = if (l.kalla.startsWith("pmtiles://")) {
                 RasterSource(KALLA + l.id, l.kalla, 256)
             } else {
                 RasterSource(KALLA + l.id, TileSet("2.2.0", l.kalla).apply { minZoom = l.minZoom.toFloat(); maxZoom = l.maxZoom.toFloat() }, 256)
             }
             style.addSource(kalla)
-            val rl = RasterLayer(LAGER + l.id, KALLA + l.id).withProperties(PropertyFactory.rasterOpacity(l.opacitet))
-            if (style.getLayer(under) != null) style.addLayerBelow(rl, under) else style.addLayer(rl)
+            lagg(RasterLayer(LAGER + l.id, KALLA + l.id).withProperties(PropertyFactory.rasterOpacity(l.opacitet)))
         }
         ritadStil = style
         ritat = nyckel
@@ -56,5 +84,9 @@ internal class RasterRitare(private val log: (String) -> Unit) {
     private companion object {
         const val KALLA = "kartlager-kalla-"
         const val LAGER = "kartlager-"
+        const val OVERSIKT = "-oversikt"
+        const val SEKVENS = "-sekvens"
+        const val BILD = "-bild"
+        const val MAPILLARY_GRON = "#05CB63"
     }
 }

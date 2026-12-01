@@ -149,6 +149,28 @@ class TruthBoundaryTest {
         assertTrue(ritare.contains("val online = nya.any { it.online }") && ritare.contains("MapLibre.setConnected(online)"))
     }
 
+    @Test fun `Mapillarys nyckel och API-adresser finns bara i kartproxyn, aldrig i appen`() {
+        val skipped = setOf(".git", "build", ".gradle", ".kotlin", "lokalt", "prototyp", "tools")
+        val forbjudet = Regex("""graph\.mapillary\.com|tiles\.mapillary\.com|access_token|MLY\|""")
+        val traffar = root.walkTopDown().onEnter { it.name !in skipped }
+            .filter { it.isFile && it.extension in setOf("kt", "kts", "json", "xml", "properties") && !it.invariantSeparatorsPath.contains("/src/test/") }
+            .filter { forbjudet.containsMatchIn(it.readText()) }
+            .map { it.relativeTo(root).invariantSeparatorsPath }.toList()
+        assertEquals(emptyList<String>(), traffar)
+        val token = System.getenv("MAPILLARY_TOKEN")
+        if (!token.isNullOrBlank()) {
+            val lackor = root.walkTopDown().onEnter { it.name !in setOf(".git", "build", ".gradle", ".kotlin") }
+                .filter { it.isFile && it.length() < 5_000_000 && runCatching { it.readText().contains(token) }.getOrDefault(false) }.toList()
+            assertEquals(emptyList<java.io.File>(), lackor)
+        }
+        // Gatubilderna hämtas bara via HttpsHamtare (https) och stängs av under navigering.
+        val gatubild = root.resolve("app/src/main/kotlin/se/pundaren/guide/app/GatubildController.kt").readText()
+        assertTrue(gatubild.contains("HttpsHamtare("))
+        val skarm = root.resolve("app/src/main/kotlin/se/pundaren/guide/app/ui/GuideScreen.kt").readText()
+        assertTrue(skarm.contains("rasterlager(java.time.LocalDate.now(), navigering = busy)"))
+        assertTrue(skarm.contains("gatubildsproxy(java.time.LocalDate.now(), navigering = busy)"))
+    }
+
     @Test fun `kartstilarna har samma lager, inga nätadresser och ingen sanningsfärg`() {
         val dir = root.resolve("app/src/main/assets/stil")
         val styles = listOf("praktisk", "poetisk", "osannolik").map { dir.resolve("$it.json").readText() }

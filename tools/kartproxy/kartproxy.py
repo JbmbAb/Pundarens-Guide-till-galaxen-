@@ -8,6 +8,14 @@ Appen ber om vanliga XYZ-rutor:
     /lm/historiska/{kod}/{z}/{x}/{y}.jpg    Historiska ortofoton (WMS GetMap per ruta), CC0
     /halsa                                  ok/inte ok, utan hemligheter
 
+Mapillary (gatubilder, CC BY-SA 4.0), bara om MAPILLARY_TOKEN är satt:
+    /mly/tiles/{z}/{x}/{y}.mvt              täckningsrutor (vektor, z 0–14), mellanlagras inte på disk
+    /mly/nara?lat=..&lon=..                 närmaste bild inom ca 60 m, eller {"bild": null}
+    /mly/bild/{id}                          en bild: plats, datum, fotograf, sekvens (JSON)
+    /mly/bild/{id}.jpg                      bilden, 1024 px bred
+    /mly/sekvens/{id}                       bildernas id i sekvensens ordning (för nästa/föregående)
+Mapillarys token skickas bara till Mapillary och syns aldrig i svar, logg eller fil.
+
 Proxyn byter nyckel + hemlighet (miljövariabeln LANTMATERIET_API_KEY, "nyckel hemlighet") mot en
 OAuth2-token hos Lantmäteriet (client_credentials, giltig 1 h) och förnyar den själv. Varken nyckel
 eller token skrivs till logg, svar eller fil. Bara standardbiblioteket används.
@@ -18,8 +26,10 @@ med Tailscale Serve (HTTPS med ts.net-certifikat), se README.md. Rutorna cachas 
 import argparse
 import base64
 import datetime
+import gzip
 import hashlib
 import json
+import math
 import os
 import re
 import sys
@@ -131,9 +141,139 @@ def hamta_http(url, huvud):
         return e.code, e.headers.get("Content-Type", ""), b""
 
 
+MLY_TILES = "https://tiles.mapillary.com/maps/vtp/mly1_public/2/{z}/{x}/{y}"
+MLY_GRAPH = "https://graph.mapillary.com"
+MLY_FALT = "id,captured_at,creator,sequence,geometry,compass_angle,thumb_1024_url"
+MLY_ID = re.compile(r"^[0-9]{1,20}$")
+MLY_SEKVENS = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+MLY_RUTA = re.compile(r"^/mly/tiles/(\d{1,2})/(\d{1,7})/(\d{1,7})\.mvt$")
+MLY_RADIE_M = 60
+
+
+def avstand_m(lat1, lon1, lat2, lon2):
+    r = 6371008.8
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp, dl = p2 - p1, math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * r * math.asin(math.sqrt(a))
+
+
+def hamta_mly(url, huvud, maxbyte=4 * 1024 * 1024):
+    """Hämtar från Mapillary. Inget om adressen (som kan bära token) hamnar i fel eller logg."""
+    req = urllib.request.Request(url, headers={**huvud, "User-Agent": USER_AGENT, "Accept-Encoding": "gzip"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            data = r.read(maxbyte + 1)
+            if r.headers.get("Content-Encoding", "") == "gzip" or data[:2] == b"\x1f\x8b":
+                data = gzip.decompress(data)
+            return r.status, r.headers.get("Content-Type", ""), data
+    except urllib.error.HTTPError as e:
+        return e.code, e.headers.get("Content-Type", ""), b""
+
+
+class Mapillary:
+    """Mapillarys täckningsrutor och Graph API bakom proxyn. Token finns bara här och i utgående anrop."""
+
+    def __init__(self, token, hamta=hamta_mly):
+        if not token or len(token) < 20 or any(c.isspace() for c in token):
+            raise SystemExit("MAPILLARY_TOKEN har fel form. Värdet skrivs inte ut.")
+        self._token = token
+        self.hamta = hamta
+
+    def _graph(self, vag, q):
+        url = MLY_GRAPH + vag + ("?" + urllib.parse.urlencode(q) if q else "")
+        status, ctyp, data = self.hamta(url, {"Authorization": "OAuth " + self._token})
+        if status == 429:
+            raise Fel(503, "Mapillary begränsar anropen just nu")
+        if status != 200:
+            raise Fel(502 if status >= 500 or status in (401, 403) else 404, f"Mapillary svarade {status}")
+        try:
+            return json.loads(data.decode("utf-8"))
+        except ValueError:
+            raise Fel(502, "Mapillary svarade inte med JSON")
+
+    @staticmethod
+    def _bild(d):
+        try:
+            lon, lat = d["geometry"]["coordinates"][:2]
+            ms = int(d["captured_at"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        bid = str(d.get("id", ""))
+        if not MLY_ID.match(bid):
+            return None
+        tagen = datetime.datetime.fromtimestamp(ms / 1000, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        seq = d.get("sequence")
+        seq = seq.get("id") if isinstance(seq, dict) else seq
+        return {
+            "id": bid, "lat": float(lat), "lon": float(lon), "tagen": tagen,
+            "fotograf": ((d.get("creator") or {}).get("username") or "okänd fotograf"),
+            "sekvens": str(seq) if seq else None,
+            "kompass": d.get("compass_angle"),
+            "sida": "https://www.mapillary.com/app/?pKey=" + bid,
+            "licens": "CC BY-SA 4.0",
+        }
+
+    def ruta(self, path):
+        m = MLY_RUTA.match(path)
+        if not m:
+            raise Fel(404, "okänd väg")
+        z, x, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if z > 14 or x >= (1 << z) or y >= (1 << z):
+            raise Fel(404, "rutan finns inte")
+        url = MLY_TILES.format(z=z, x=x, y=y) + "?" + urllib.parse.urlencode({"access_token": self._token})
+        status, ctyp, data = self.hamta(url, {})
+        if status == 429:
+            raise Fel(503, "Mapillary begränsar anropen just nu")
+        if status != 200:
+            raise Fel(502 if status >= 500 or status in (401, 403) else 404, f"Mapillary svarade {status}")
+        return "application/vnd.mapbox-vector-tile", data
+
+    def nara(self, lat, lon):
+        if not (-85 < lat < 85 and -180 <= lon <= 180):
+            raise Fel(400, "ogiltig plats")
+        dlat = MLY_RADIE_M / 111320.0
+        dlon = dlat / max(0.01, math.cos(math.radians(lat)))
+        bbox = f"{lon - dlon:.6f},{lat - dlat:.6f},{lon + dlon:.6f},{lat + dlat:.6f}"
+        d = self._graph("/images", {"fields": MLY_FALT, "bbox": bbox, "limit": 500})
+        bilder = [b for b in (self._bild(x) for x in d.get("data", [])) if b]
+        bilder = [b for b in bilder if avstand_m(lat, lon, b["lat"], b["lon"]) <= MLY_RADIE_M]
+        if not bilder:
+            return {"bild": None}
+        return {"bild": min(bilder, key=lambda b: avstand_m(lat, lon, b["lat"], b["lon"]))}
+
+    def bild(self, bid):
+        if not MLY_ID.match(bid):
+            raise Fel(404, "ogiltigt id")
+        b = self._bild(self._graph("/" + bid, {"fields": MLY_FALT}))
+        if not b:
+            raise Fel(502, "Mapillary gav ofullständig bild")
+        return b
+
+    def bildfil(self, bid):
+        if not MLY_ID.match(bid):
+            raise Fel(404, "ogiltigt id")
+        d = self._graph("/" + bid, {"fields": "thumb_1024_url"})
+        url = d.get("thumb_1024_url") or ""
+        if not url.startswith("https://"):
+            raise Fel(502, "bilden saknar adress")
+        status, ctyp, data = self.hamta(url, {})
+        if status != 200 or not ctyp.startswith("image/") or len(data) > 4 * 1024 * 1024:
+            raise Fel(502, "bilden kunde inte hämtas")
+        return ctyp.split(";")[0], data
+
+    def sekvens(self, sid):
+        if not MLY_SEKVENS.match(sid):
+            raise Fel(404, "ogiltig sekvens")
+        d = self._graph("/image_ids", {"sequence_id": sid})
+        ids = [str(x.get("id")) for x in d.get("data", []) if MLY_ID.match(str(x.get("id", "")))]
+        return {"sekvens": sid, "bilder": ids}
+
+
 class Proxy:
-    def __init__(self, token, cache_dir=None, cache_dygn=7, hamta=hamta_http, idag=None):
+    def __init__(self, token, cache_dir=None, cache_dygn=7, hamta=hamta_http, idag=None, mapillary=None):
         self.token = token
+        self.mapillary = mapillary
         self.cache_dir = cache_dir
         self.cache_s = cache_dygn * 86400
         self.hamta = hamta
@@ -200,7 +340,10 @@ def gor_handler(proxy):
         def do_GET(self):
             path = urllib.parse.urlsplit(self.path).path
             if path == "/halsa":
-                self._svara(200, "application/json", json.dumps({"ok": True, "token": proxy.token.finns()}).encode())
+                self._svara(200, "application/json", json.dumps({"ok": True, "token": proxy.token.finns(), "mapillary": proxy.mapillary is not None}).encode())
+                return
+            if path.startswith("/mly/"):
+                self._mly(path)
                 return
             try:
                 typ, data, cache = proxy.ruta(path)
@@ -211,10 +354,50 @@ def gor_handler(proxy):
                 sys.stderr.write("fel: %s\n" % type(e).__name__)
                 self._svara(502, "text/plain; charset=utf-8", "Proxyn kunde inte hämta rutan".encode())
 
+        def _mly(self, path):
+            mly = proxy.mapillary
+            try:
+                if mly is None:
+                    raise Fel(503, "Mapillary är inte inställt i proxyn (MAPILLARY_TOKEN saknas)")
+                if path.startswith("/mly/tiles/"):
+                    typ, data = mly.ruta(path)
+                    extra = {"Cache-Control": "max-age=3600"}
+                    if "gzip" in (self.headers.get("Accept-Encoding") or ""):
+                        data = gzip.compress(data, 6)
+                        extra["Content-Encoding"] = "gzip"
+                    self._svara(200, typ, data, extra)
+                    return
+                if path == "/mly/nara":
+                    q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                    try:
+                        lat, lon = float(q["lat"][0]), float(q["lon"][0])
+                    except (KeyError, ValueError, IndexError):
+                        raise Fel(400, "lat och lon krävs")
+                    svar = mly.nara(lat, lon)
+                else:
+                    m = re.match(r"^/mly/(bild|sekvens)/([A-Za-z0-9_-]{1,64})(\.jpg)?$", path)
+                    if not m:
+                        raise Fel(404, "okänd väg")
+                    if m.group(1) == "bild" and m.group(3):
+                        typ, data = mly.bildfil(m.group(2))
+                        self._svara(200, typ, data, {"Cache-Control": "max-age=3600"})
+                        return
+                    if m.group(3):
+                        raise Fel(404, "okänd väg")
+                    svar = mly.bild(m.group(2)) if m.group(1) == "bild" else mly.sekvens(m.group(2))
+                self._svara(200, "application/json; charset=utf-8", json.dumps(svar, ensure_ascii=False).encode(), {"Cache-Control": "no-store"})
+            except Fel as e:
+                self._svara(e.status, "text/plain; charset=utf-8", e.text.encode())
+            except Exception as e:  # noqa: BLE001
+                sys.stderr.write("fel: %s\n" % type(e).__name__)
+                self._svara(502, "text/plain; charset=utf-8", "Proxyn kunde inte hämta från Mapillary".encode())
+
         do_HEAD = do_GET
 
         def log_message(self, fmt, *args):
             # Bara väg och status. Inga huvuden, alltså aldrig token.
+            # Frågedelen (t.ex. var användaren tryckte på kartan) skrivs inte ut.
+            args = tuple(re.sub(r"\?[^ \"]*", "?…", a) if isinstance(a, str) else a for a in args)
             sys.stderr.write("%s %s\n" % (self.log_date_time_string(), fmt % args))
 
     return H
@@ -227,7 +410,10 @@ def main():
     ap.add_argument("--cache", default=os.path.expanduser("~/.cache/pundaren-kartproxy"))
     ap.add_argument("--cache-dygn", type=int, default=7)
     a = ap.parse_args()
-    proxy = Proxy(Token(os.environ.get("LANTMATERIET_API_KEY")), a.cache, a.cache_dygn)
+    mly = Mapillary(os.environ["MAPILLARY_TOKEN"]) if os.environ.get("MAPILLARY_TOKEN") else None
+    proxy = Proxy(Token(os.environ.get("LANTMATERIET_API_KEY")), a.cache, a.cache_dygn, mapillary=mly)
+    if mly is None:
+        print("MAPILLARY_TOKEN saknas: Mapillary-vägarna svarar 503.", file=sys.stderr)
     srv = ThreadingHTTPServer((a.adress, a.port), gor_handler(proxy))
     print(f"kartproxy lyssnar på http://{a.adress}:{a.port} (cache {a.cache}). Nyckeln skrivs aldrig ut.", file=sys.stderr)
     srv.serve_forever()

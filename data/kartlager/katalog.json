@@ -221,6 +221,24 @@
       "licensnot": "RAÄ: dataseten i Öppna data är fria att använda, ange gärna källan. Den exakta licensen (CC0 eller CC BY) för just WMS-tjänsten är NOT_VERIFIED, därför visas källan alltid.",
       "offline": { "status": "TILLATEN", "grund": "Dataseten som går att ladda ner eller visa via Öppna data är fria att använda.", "kalla": "https://www.raa.se/hitta-information/fornsok/fragor-och-svar-om-fornsok/" },
       "verifiering": { "status": "ACCEPT", "http": 200, "datum": "2026-12-01", "metod": "WMS GetMap 256 px över Orsa i EPSG:3857 (image/png)." }
+    },
+    {
+      "id": "mapillary",
+      "titel": "Gatubilder (Mapillary)",
+      "utgivare": "Mapillary (Meta) och fotograferna",
+      "grupp": "overlagg",
+      "typ": "vektor",
+      "visare": "mapillary",
+      "mall": "{proxy}/mly/tiles/{z}/{x}/{y}.mvt",
+      "format": "application/vnd.mapbox-vector-tile",
+      "kraverProxy": true,
+      "zoom": [0, 14],
+      "snittBytePerRuta": 300000,
+      "upphov": "Gatubilder © Mapillary och fotograferna, CC BY-SA 4.0",
+      "licens": { "namn": "CC BY-SA 4.0 (bilderna) och Mapillarys användarvillkor (tjänsten)", "url": "https://creativecommons.org/licenses/by-sa/4.0/deed.sv", "kalla": "https://help.mapillary.com/hc/en-us/articles/115001770409-Licenses" },
+      "licensnot": "Tryck på kartan när lagret är på för att se närmaste bild. Fotografen, licensen och länken till bilden på Mapillary visas alltid. Lagret och bildvisaren är avstängda under navigering, eftersom Mapillarys villkor (avsnitt 5) förbjuder användning tillsammans med sväng-för-sväng-vägledning. Mapillarys logotyp visas inte, bara namnet med länk (NOT_VERIFIED att det räcker).",
+      "offline": { "status": "NOT_VERIFIED", "grund": "Villkoren tillåter inte uttryckligen lagring för offline, och de förbjuder kopiering och massuttag som Mapillary inte har godkänt (avsnitt 5). Därför bara online.", "kalla": "https://www.mapillary.com/terms" },
+      "verifiering": { "status": "ACCEPT", "http": 200, "datum": "2026-12-01", "metod": "Täckningsrutor z6 och z14 och Graph API (bilder nära en punkt, bild, bildfil 1024 px, sekvens) över Orsa, Mora, Rättvik, Ljusdal, Sveg, Funäsdalen och Älvdalen, via kartproxyn i verkstaden med ägarens klientnyckel. Via kartproxyn på Mimer och på enheten: NOT_VERIFIED." }
     }
   ]
 }

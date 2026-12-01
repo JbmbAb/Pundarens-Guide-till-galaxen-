@@ -73,7 +73,7 @@ object Adresser {
     /** Mallen MapLibre får, eller null om lagret kräver en proxy som inte är inställd. */
     fun mapLibreMall(lager: Kartlager, proxy: String?, ar: String?): String? {
         return when (lager.typ) {
-            Lagertyp.XYZ -> {
+            Lagertyp.XYZ, Lagertyp.VEKTOR -> {
                 var m = lager.mall ?: return null
                 if (lager.kraverProxy) {
                     val p = normaliseraProxy(proxy) ?: return null
