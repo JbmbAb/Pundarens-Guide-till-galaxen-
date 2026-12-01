@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.PointF
 import android.graphics.Typeface
 import android.os.Bundle
 import org.maplibre.android.MapLibre
@@ -56,11 +57,22 @@ class MapController(private val context: Context, private val log: (String) -> U
     /** Kartlagren (etapp 5). Ligger under spåret och rutten; kopplar bara in nätet för online-lager. */
     private val raster = RasterRitare(log)
 
+    // Ritade lager (etapp 5, ruttritning). Allt är användarens egna linjer, ritade i egna färger
+    // och streckade, så att de aldrig kan förväxlas med kartdata eller den räknade rutten.
+    private var sketchLine: List<GeoPoint> = emptyList()
+    private var sketchPoints: List<GeoPoint> = emptyList()
+    private var sketchColor: String = SKETCH_ROUTE
+    private var ownPaths: List<List<GeoPoint>> = emptyList()
+    private var avoidLines: List<List<GeoPoint>> = emptyList()
+    private var preferLines: List<List<GeoPoint>> = emptyList()
+
     /** Kartan följer positionen tills användaren drar i den. */
     var following: Boolean = true
         private set
     var onFollowingChanged: (Boolean) -> Unit = {}
     var onLongPress: (GeoPoint) -> Unit = {}
+    /** Ett kort tryck på kartan. Svarar sant om trycket användes (till exempel en utritad punkt). */
+    var onTap: (GeoPoint) -> Boolean = { false }
 
     private val density = context.resources.displayMetrics.density
 
@@ -88,6 +100,7 @@ class MapController(private val context: Context, private val log: (String) -> U
                 }
             }
             m.addOnMapLongClickListener { p -> onLongPress(GeoPoint(p.latitude, p.longitude)); true }
+            m.addOnMapClickListener { p -> onTap(GeoPoint(p.latitude, p.longitude)) }
             applyStart()
             applyStyle()
         }
@@ -114,6 +127,7 @@ class MapController(private val context: Context, private val log: (String) -> U
             s.addSource(GeoJsonSource(SRC_DESTINATION)); s.addSource(GeoJsonSource(SRC_POSITION))
             s.addSource(GeoJsonSource(SRC_TRACK))
             s.addSource(GeoJsonSource(SRC_PEER))
+            for (src in listOf(SRC_OWN, SRC_AVOID, SRC_PREFER, SRC_SKETCH, SRC_SKETCH_POINTS)) s.addSource(GeoJsonSource(src))
             for (rank in 0..2) s.addSource(GeoJsonSource(SRC_PLACES + rank))
             // Det egna spåret: prickad linje under rutten, så att vägen tillbaka syns även utan rutt.
             s.addLayer(LineLayer("spar-kant", SRC_TRACK).withProperties(
@@ -122,6 +136,18 @@ class MapController(private val context: Context, private val log: (String) -> U
             s.addLayer(LineLayer("spar-linje", SRC_TRACK).withProperties(
                 PropertyFactory.lineColor("#f2f2f2"), PropertyFactory.lineWidth(3f), PropertyFactory.lineDasharray(arrayOf(0.2f, 2f)),
                 PropertyFactory.lineCap("round"), PropertyFactory.lineJoin("round")))
+            // Egna markeringar under förslaget och rutten: genvägar orange, undvik röd, föredra grön.
+            s.addLayer(LineLayer("egen-genvag", SRC_OWN).withProperties(
+                PropertyFactory.lineColor(OWN_COLOR), PropertyFactory.lineWidth(4f), PropertyFactory.lineDasharray(arrayOf(2f, 1f)),
+                PropertyFactory.lineCap("round"), PropertyFactory.lineJoin("round")))
+            s.addLayer(LineLayer("egen-undvik", SRC_AVOID).withProperties(
+                PropertyFactory.lineColor(AVOID_COLOR), PropertyFactory.lineWidth(6f), PropertyFactory.lineOpacity(0.7f),
+                PropertyFactory.lineDasharray(arrayOf(1f, 1f)), PropertyFactory.lineCap("round")))
+            s.addLayer(CircleLayer("egen-undvik-punkt", SRC_AVOID).withProperties(
+                PropertyFactory.circleColor(AVOID_COLOR), PropertyFactory.circleRadius(7f), PropertyFactory.circleOpacity(0.7f)))
+            s.addLayer(LineLayer("egen-foredra", SRC_PREFER).withProperties(
+                PropertyFactory.lineColor(PREFER_COLOR), PropertyFactory.lineWidth(6f), PropertyFactory.lineOpacity(0.7f),
+                PropertyFactory.lineDasharray(arrayOf(1f, 1f)), PropertyFactory.lineCap("round")))
             s.addLayer(LineLayer("forslag-linje", SRC_PREVIEW).withProperties(
                 PropertyFactory.lineColor("#f2f2f2"), PropertyFactory.lineWidth(4f), PropertyFactory.lineOpacity(0.55f),
                 PropertyFactory.lineDasharray(arrayOf(1.5f, 1.5f))))
@@ -138,6 +164,13 @@ class MapController(private val context: Context, private val log: (String) -> U
                     PropertyFactory.iconImage(Expression.get("bild")), PropertyFactory.iconAllowOverlap(false),
                     PropertyFactory.iconPadding(6f)).apply { setMinZoom(minZoom[rank]) })
             }
+            // Det som ritas just nu, överst under positionen.
+            s.addLayer(LineLayer(LAYER_SKETCH, SRC_SKETCH).withProperties(
+                PropertyFactory.lineColor(sketchColor), PropertyFactory.lineWidth(5f),
+                PropertyFactory.lineCap("round"), PropertyFactory.lineJoin("round")))
+            s.addLayer(CircleLayer(LAYER_SKETCH_POINTS, SRC_SKETCH_POINTS).withProperties(
+                PropertyFactory.circleColor("#0e0e0e"), PropertyFactory.circleRadius(8f),
+                PropertyFactory.circleStrokeColor(sketchColor), PropertyFactory.circleStrokeWidth(4f)))
             s.addLayer(CircleLayer(LAYER_PEER, SRC_PEER).withProperties(
                 PropertyFactory.circleColor("#4af8e3"), PropertyFactory.circleRadius(9f),
                 PropertyFactory.circleStrokeColor("#4af8e3"), PropertyFactory.circleStrokeWidth(3f)))
@@ -240,6 +273,55 @@ class MapController(private val context: Context, private val log: (String) -> U
         if (line.size >= 2) fit(line)
     }
 
+    /** Det som ritas just nu: linjen och de utritade punkterna, i verktygets färg. */
+    fun setSketch(line: List<GeoPoint>, points: List<GeoPoint>, color: String) {
+        if (line == sketchLine && points == sketchPoints && color == sketchColor) return
+        sketchLine = line
+        sketchPoints = points
+        if (color != sketchColor) {
+            sketchColor = color
+            style?.getLayerAs<LineLayer>(LAYER_SKETCH)?.setProperties(PropertyFactory.lineColor(color))
+            style?.getLayerAs<CircleLayer>(LAYER_SKETCH_POINTS)?.setProperties(PropertyFactory.circleStrokeColor(color))
+        }
+        drawSketch()
+    }
+
+    /** Aktiva egna genvägar och markeringar att undvika eller föredra. */
+    fun setOverlays(own: List<List<GeoPoint>>, avoid: List<List<GeoPoint>>, prefer: List<List<GeoPoint>>) {
+        if (own == ownPaths && avoid == avoidLines && prefer == preferLines) return
+        ownPaths = own; avoidLines = avoid; preferLines = prefer
+        drawOverlays()
+    }
+
+    private fun drawSketch() {
+        val s = style ?: return
+        s.getSourceAs<GeoJsonSource>(SRC_SKETCH)?.setGeoJson(lineJson(sketchLine))
+        s.getSourceAs<GeoJsonSource>(SRC_SKETCH_POINTS)?.setGeoJson(
+            """{"type":"FeatureCollection","features":[${sketchPoints.joinToString(",") { pointJson(it) }}]}""",
+        )
+    }
+
+    private fun drawOverlays() {
+        val s = style ?: return
+        s.getSourceAs<GeoJsonSource>(SRC_OWN)?.setGeoJson(collection(ownPaths))
+        s.getSourceAs<GeoJsonSource>(SRC_AVOID)?.setGeoJson(collection(avoidLines))
+        s.getSourceAs<GeoJsonSource>(SRC_PREFER)?.setGeoJson(collection(preferLines))
+    }
+
+    /** Linjer som FeatureCollection. En ensam punkt blir en punkt (till exempel en bom att undvika). */
+    private fun collection(lines: List<List<GeoPoint>>): String =
+        """{"type":"FeatureCollection","features":[${lines.filter { it.isNotEmpty() }.joinToString(",") { if (it.size == 1) pointJson(it[0]) else lineJson(it) }}]}"""
+
+    /** Skärmpunkt (bildpunkter i kartvyn) till koordinat, för fingerritning. */
+    fun toGeo(x: Float, y: Float): GeoPoint? =
+        map?.projection?.fromScreenLocation(PointF(x, y))?.let { GeoPoint(it.latitude, it.longitude) }
+
+    /** Meter per bildpunkt vid kartans mitt: hur noga ett finger kan rita vid den här zoomnivån. */
+    fun metersPerPixel(): Double? {
+        val m = map ?: return null
+        return m.projection.getMetersPerPixelAtLatitude(m.cameraPosition.target?.latitude ?: return null)
+    }
+
     fun setDestination(point: GeoPoint?) {
         if (point == destination) return
         destination = point
@@ -295,6 +377,8 @@ class MapController(private val context: Context, private val log: (String) -> U
         s.getSourceAs<GeoJsonSource>(SRC_POSITION)?.setGeoJson(pointJson(position))
         drawPeer()
         drawPlaces()
+        drawSketch()
+        drawOverlays()
     }
 
     private fun drawPlaces() {
@@ -356,16 +440,31 @@ class MapController(private val context: Context, private val log: (String) -> U
     fun onSaveInstanceState(outState: Bundle) = view.onSaveInstanceState(outState)
     fun onDestroy() = view.onDestroy()
 
-    private companion object {
-        const val SRC_ROUTE = "rutt"
-        const val SRC_PREVIEW = "forslag"
-        const val SRC_TRACK = "spar"
-        const val SRC_PEER = "konvoj"
-        const val LAYER_PEER = "konvoj-punkt"
-        const val SRC_DESTINATION = "mal"
-        const val SRC_POSITION = "position"
-        const val SRC_PLACES = "ortnamn-"
-        const val LABEL_PREFIX = "namn:"
-        const val EMPTY = """{"type":"FeatureCollection","features":[]}"""
+    companion object {
+        /** Färgen på det som ritas, per verktyg. Aldrig sanningsfärgen (turkos). */
+        const val SKETCH_ROUTE = "#ff9f1c"
+        const val SKETCH_OWN = "#ffb347"
+        const val SKETCH_AVOID = "#ff5a5a"
+        const val SKETCH_PREFER = "#8bd450"
+        private const val SRC_ROUTE = "rutt"
+        private const val SRC_PREVIEW = "forslag"
+        private const val SRC_TRACK = "spar"
+        private const val SRC_PEER = "konvoj"
+        private const val LAYER_PEER = "konvoj-punkt"
+        private const val SRC_DESTINATION = "mal"
+        private const val SRC_POSITION = "position"
+        private const val SRC_PLACES = "ortnamn-"
+        private const val LABEL_PREFIX = "namn:"
+        private const val EMPTY = """{"type":"FeatureCollection","features":[]}"""
+        private const val SRC_OWN = "egna-genvagar"
+        private const val SRC_AVOID = "egna-undvik"
+        private const val SRC_PREFER = "egna-foredra"
+        private const val SRC_SKETCH = "ritning"
+        private const val SRC_SKETCH_POINTS = "ritning-punkter"
+        private const val LAYER_SKETCH = "ritning-linje"
+        private const val LAYER_SKETCH_POINTS = "ritning-punkt"
+        private const val OWN_COLOR = "#ffb347"
+        private const val AVOID_COLOR = "#ff5a5a"
+        private const val PREFER_COLOR = "#8bd450"
     }
 }

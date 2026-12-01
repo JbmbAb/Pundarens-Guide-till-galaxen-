@@ -85,6 +85,9 @@ class AppGraph(context: Context) : AutoCloseable {
     val fieldNotes = FieldNoteStore(File(app.filesDir, "anteckningar/anteckningar.tsv"), log::line)
     val lexicon: List<ArchiveEntry> = ApprovedLexicon.entries(archive)
 
+    /** Favoritlistan (etapp 5, ruttritning): sparade rutter, egna genvägar, undvik och föredra. Bara lokalt. */
+    val library = RouteLibrary(File(app.filesDir, "ritning/bibliotek.json"), log::line)
+
     /** Expeditionsprotokollet (etapp 5). Fakta ur händelsebussen, satir ur det Guiden faktiskt sa. */
     val protocols = ProtocolKeeper(File(app.getExternalFilesDir(null) ?: app.filesDir, "protokoll"), log::line)
 
@@ -234,5 +237,5 @@ class AppGraph(context: Context) : AutoCloseable {
 }
 
 object BuildInfo {
-    const val VERSION = "0.7-galaxen"
+    const val VERSION = "0.9-kartlager"
 }
