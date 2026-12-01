@@ -238,5 +238,5 @@ class AppGraph(context: Context) : AutoCloseable {
 }
 
 object BuildInfo {
-    const val VERSION = "0.9.1-kartlager"
+    const val VERSION = "0.9.2-kartlager"
 }

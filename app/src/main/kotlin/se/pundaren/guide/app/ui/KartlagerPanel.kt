@@ -19,6 +19,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -77,7 +78,9 @@ fun KartlagerPanel(
             val katalog = s.katalog ?: return@Column
             for (v in s.lista.lista.asReversed()) {
                 val l = katalog.lager(v.id) ?: continue
-                LagerKort(l, v, s, kartlager, idag, synligt, zoom)
+                // Nyckel per lager-id: kortets tillstånd (t.ex. ett öppet nedladdningsformulär) följer
+                // lagret när ordningen ändras med Upp/Ned, inte platsen i listan.
+                key(l.id) { LagerKort(l, v, s, kartlager, idag, synligt, zoom) }
             }
         }
     }
@@ -167,12 +170,12 @@ private fun LagerKort(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Nedladdningsval(l: Kartlager, v: Lagerval, kartlager: KartlagerController, synligt: () -> Omrade?, zoom: () -> Double?) {
-    var oppen by remember { mutableStateOf(false) }
+    var oppen by remember(l.id) { mutableStateOf(false) }
     if (!oppen) { PillButton("Ladda ner synligt område …") { oppen = true }; return }
     // Området och zoomen läses när formuläret öppnas, och igen vid "Försök igen" om kartan inte var klar.
-    var forsok by remember { mutableIntStateOf(0) }
-    val omrade = remember(forsok) { synligt() }
-    val nu = remember(forsok) { zoom() }
+    var forsok by remember(l.id) { mutableIntStateOf(0) }
+    val omrade = remember(l.id, forsok) { synligt() }
+    val nu = remember(l.id, forsok) { zoom() }
     if (omrade == null || nu == null) {
         Text("Kartan är inte klar än.", color = GuideColors.Error, fontSize = 13.sp)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -182,8 +185,8 @@ private fun Nedladdningsval(l: Kartlager, v: Lagerval, kartlager: KartlagerContr
         return
     }
     val fran = floor(nu).toInt().coerceIn(l.minZoom, l.maxZoom)
-    var till by remember { mutableStateOf(minOf(fran + 2, l.maxZoom)) }
-    var namn by remember { mutableStateOf("omrade") }
+    var till by remember(l.id) { mutableStateOf(minOf(fran + 2, l.maxZoom)) }
+    var namn by remember(l.id) { mutableStateOf("omrade") }
     Text("Synligt område, zoom $fran till $till", color = GuideColors.OnSurface, fontSize = 14.sp)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         for (z in fran..minOf(fran + 5, l.maxZoom)) PillButton("z$z", primary = z == till) { till = z }
