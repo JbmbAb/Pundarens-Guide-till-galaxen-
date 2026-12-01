@@ -230,6 +230,7 @@ class AppGraph(context: Context) : AutoCloseable {
     }
 
     override fun close() {
+        kartlager.close()
         scope.cancel()
         navigator.close()
         voice.close()
@@ -237,5 +238,5 @@ class AppGraph(context: Context) : AutoCloseable {
 }
 
 object BuildInfo {
-    const val VERSION = "0.9-kartlager"
+    const val VERSION = "0.9.1-kartlager"
 }

@@ -27,6 +27,9 @@ sealed interface Nedladdningsresultat {
  * Laddar ner ett område till en PMTiles-fil, men bara om [OfflineGrind] släpper igenom planen.
  * Hämtar en ruta i taget med en kort paus, för att inte belasta källan. Filen blir synlig först
  * när den är komplett; ett avbrott lämnar inget halvfärdigt efter sig.
+ *
+ * [kor] kastar aldrig: fel i hämtning eller skrivning (full disk, namnbyte som misslyckas …) blir
+ * [Nedladdningsresultat.Misslyckad], så att en valfri kartnedladdning aldrig kan fälla navigeringen.
  */
 class Nedladdning(
     private val hamtare: Hamtare,
@@ -45,6 +48,24 @@ class Nedladdning(
             is Grindbesked.Nekad -> return Nedladdningsresultat.Nekad(b.skal)
             Grindbesked.Tillaten -> Unit
         }
+        return try {
+            hamtaOchSkriv(plan, proxy, idag, ut, avbruten, framsteg)
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            Nedladdningsresultat.Avbruten
+        } catch (e: Exception) {
+            Nedladdningsresultat.Misslyckad("${plan.lager.titel}: kunde inte hämta eller spara (${e.javaClass.simpleName}${e.message?.let { ": $it" }.orEmpty()})")
+        }
+    }
+
+    private fun hamtaOchSkriv(
+        plan: Nedladdningsplan,
+        proxy: String?,
+        idag: LocalDate,
+        ut: File,
+        avbruten: () -> Boolean,
+        framsteg: (Framsteg) -> Unit,
+    ): Nedladdningsresultat {
         val l = plan.lager
         val totalt = plan.antalRutor
         var klara = 0L
@@ -58,6 +79,7 @@ class Nedladdning(
                 var forsok = 1
                 while (svar is Hamtsvar.Fel && svar.forsokIgen && forsok < 3) {
                     sov(500L * forsok); forsok++
+                    if (avbruten()) return Nedladdningsresultat.Avbruten
                     svar = hamtare.hamta(adress)
                 }
                 when (svar) {
@@ -88,4 +110,20 @@ class Nedladdning(
             "type" to q(if (l.grupp == Grupp.BAKGRUND) "baselayer" else "overlay"),
         ).joinToString(",") { (k, v) -> q(k) + ":" + v } + "}"
     }
+}
+
+/**
+ * Målfiler som någon nedladdning skriver till just nu, för hela processen. En ny kontroller (efter
+ * till exempel en rotation) kan inte starta en andra skrivning till samma fil medan den gamla
+ * fortfarande håller på att avbrytas.
+ */
+object Malfiler {
+    private val upptagna = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    private fun nyckel(f: File): String = runCatching { f.canonicalPath }.getOrDefault(f.absolutePath)
+
+    /** true om filen var ledig och nu är reserverad. */
+    fun reservera(f: File): Boolean = upptagna.add(nyckel(f))
+
+    fun slapp(f: File) { upptagna.remove(nyckel(f)) }
 }

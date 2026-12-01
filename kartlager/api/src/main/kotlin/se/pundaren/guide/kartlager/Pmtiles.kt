@@ -95,8 +95,14 @@ object Pmtiles {
  * tillfällig fil och sorteras efter id när [avsluta] bygger katalogen.
  */
 class PmtilesSkrivare(private val ut: File, private val bildtyp: Bildtyp) : AutoCloseable {
-    private val tmp = File(ut.parentFile, ut.name + ".rutor.tmp")
-    private val data = RandomAccessFile(tmp, "rw").apply { setLength(0) }
+    // Egna temporärfiler per skrivare: två nedladdningar till samma mål skriver aldrig i samma fil.
+    private val tmp = File.createTempFile(ut.name + ".", ".rutor.tmp", ut.parentFile)
+    private val data = try {
+        RandomAccessFile(tmp, "rw").apply { setLength(0) }
+    } catch (e: Exception) {
+        tmp.delete(); throw e
+    }
+    private var delvis: File? = null
     private val poster = HashMap<Long, Pair<Long, Int>>()
     private val sedda = HashMap<String, Pair<Long, Int>>()
     private var langd = 0L
@@ -163,7 +169,7 @@ class PmtilesSkrivare(private val ut: File, private val bildtyp: Bildtyp) : Auto
         h.put(minZ.toByte()); h.put(maxZ.toByte())
         h.putInt(e7(omrade.vast)); h.putInt(e7(omrade.syd)); h.putInt(e7(omrade.ost)); h.putInt(e7(omrade.nord))
         h.put(minZ.toByte()); h.putInt(e7((omrade.vast + omrade.ost) / 2)); h.putInt(e7((omrade.syd + omrade.nord) / 2))
-        val delvis = File(ut.parentFile, ut.name + ".delvis")
+        val delvis = File.createTempFile(ut.name + ".", ".delvis", ut.parentFile).also { this.delvis = it }
         RandomAccessFile(delvis, "rw").use { f ->
             f.setLength(0)
             f.write(h.array()); f.write(rot); f.write(meta); f.write(blad)
@@ -177,11 +183,16 @@ class PmtilesSkrivare(private val ut: File, private val bildtyp: Bildtyp) : Auto
             }
         }
         check(delvis.renameTo(ut) || (ut.delete() && delvis.renameTo(ut))) { "kunde inte byta namn på ${delvis.name}" }
+        this.delvis = null
     }
 
     override fun close() {
-        data.close()
-        tmp.delete()
+        try {
+            data.close()
+        } finally {
+            tmp.delete()
+            delvis?.delete()
+        }
     }
 
     private fun e7(v: Double): Int = Math.round(v * 10_000_000).toInt()

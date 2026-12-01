@@ -23,6 +23,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -157,12 +158,28 @@ class Proxy:
         if not ctyp.startswith("image/") or len(data) > 4 * 1024 * 1024:
             raise Fel(502, "Lantmäteriet svarade inte med en bild")
         if fil:
+            self._spara(fil, data)
+        return ctyp.split(";")[0], data, "miss"
+
+    def _spara(self, fil, data):
+        """Skriver rutan till cachen via en egen temporärfil per anrop, så att samtidiga missar för
+        samma ruta inte skriver i samma fil. Fel i cachen stoppar aldrig svaret: rutan skickas ändå."""
+        tmp = None
+        try:
             os.makedirs(self.cache_dir, exist_ok=True)
-            tmp = fil + ".tmp"
-            with open(tmp, "wb") as f:
+            fd, tmp = tempfile.mkstemp(dir=self.cache_dir, prefix=os.path.basename(fil) + ".", suffix=".tmp")
+            with os.fdopen(fd, "wb") as f:
                 f.write(data)
             os.replace(tmp, fil)
-        return ctyp.split(";")[0], data, "miss"
+            tmp = None
+        except OSError as e:
+            sys.stderr.write("cache: kunde inte spara rutan (%s)\n" % type(e).__name__)
+        finally:
+            if tmp is not None:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
 
 
 def gor_handler(proxy):
@@ -190,6 +207,9 @@ def gor_handler(proxy):
                 self._svara(200, typ, data, {"Cache-Control": "max-age=86400", "X-Kartproxy-Cache": cache})
             except Fel as e:
                 self._svara(e.status, "text/plain; charset=utf-8", e.text.encode())
+            except Exception as e:  # noqa: BLE001 - varje anrop ska få ett svar, utan detaljer som kan läcka
+                sys.stderr.write("fel: %s\n" % type(e).__name__)
+                self._svara(502, "text/plain; charset=utf-8", "Proxyn kunde inte hämta rutan".encode())
 
         do_HEAD = do_GET
 

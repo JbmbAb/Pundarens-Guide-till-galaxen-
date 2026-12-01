@@ -19,6 +19,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -168,9 +169,18 @@ private fun LagerKort(
 private fun Nedladdningsval(l: Kartlager, v: Lagerval, kartlager: KartlagerController, synligt: () -> Omrade?, zoom: () -> Double?) {
     var oppen by remember { mutableStateOf(false) }
     if (!oppen) { PillButton("Ladda ner synligt område …") { oppen = true }; return }
-    val omrade = remember { synligt() }
-    val nu = remember { zoom() }
-    if (omrade == null || nu == null) { Text("Kartan är inte klar än.", color = GuideColors.Error, fontSize = 13.sp); return }
+    // Området och zoomen läses när formuläret öppnas, och igen vid "Försök igen" om kartan inte var klar.
+    var forsok by remember { mutableIntStateOf(0) }
+    val omrade = remember(forsok) { synligt() }
+    val nu = remember(forsok) { zoom() }
+    if (omrade == null || nu == null) {
+        Text("Kartan är inte klar än.", color = GuideColors.Error, fontSize = 13.sp)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            PillButton("Försök igen") { forsok++ }
+            PillButton("Stäng") { oppen = false }
+        }
+        return
+    }
     val fran = floor(nu).toInt().coerceIn(l.minZoom, l.maxZoom)
     var till by remember { mutableStateOf(minOf(fran + 2, l.maxZoom)) }
     var namn by remember { mutableStateOf("omrade") }
@@ -185,4 +195,5 @@ private fun Nedladdningsval(l: Kartlager, v: Lagerval, kartlager: KartlagerContr
         is Grindbesked.Nekad -> Text(b.skal, color = GuideColors.Warm, fontSize = 13.sp)
         Grindbesked.Tillaten -> PillButton("Ladda ner", primary = true) { kartlager.laddaNer(l, v.ar, omrade, fran..till, namn); oppen = false }
     }
+    PillButton("Stäng") { oppen = false }
 }

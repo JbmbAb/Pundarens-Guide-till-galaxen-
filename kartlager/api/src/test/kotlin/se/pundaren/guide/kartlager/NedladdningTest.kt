@@ -52,4 +52,69 @@ class NedladdningTest {
         assertFalse(tmp.root.resolve("b.pmtiles").exists())
         assertTrue(tmp.root.listFiles()!!.none { it.name.endsWith(".tmp") || it.name.endsWith(".delvis") })
     }
+
+    private fun ingaRester() = assertTrue(
+        tmp.root.walk().filter { it.isFile }.map { it.name }.toList().toString(),
+        tmp.root.walk().none { it.isFile && (it.name.endsWith(".tmp") || it.name.endsWith(".delvis")) },
+    )
+
+    @Test fun `ett undantag i hämtaren blir Misslyckad i stället för att kastas`() {
+        val r = Nedladdning({ throw java.io.IOException("nätet borta") }, pausMs = 0)
+            .kor(Nedladdningsplan(katalog.lager("sgu-jordarter")!!, null, orsa, 12..13), null, idag, tmp.root.resolve("c.pmtiles"))
+        assertTrue(r.toString(), r is Nedladdningsresultat.Misslyckad)
+        assertTrue((r as Nedladdningsresultat.Misslyckad).skal.contains("IOException"))
+        assertFalse(tmp.root.resolve("c.pmtiles").exists())
+        ingaRester()
+    }
+
+    @Test fun `går det inte att skriva blir det Misslyckad, inte en krasch`() {
+        // Målmappen är en vanlig fil: temporärfilen kan inte skapas (som en full eller skrivskyddad disk).
+        val inteMapp = tmp.newFile("inte-en-mapp")
+        val r = Nedladdning({ Hamtsvar.Bild(byteArrayOf(1)) }, pausMs = 0)
+            .kor(Nedladdningsplan(katalog.lager("sgu-jordarter")!!, null, orsa, 12..13), null, idag, inteMapp.resolve("d.pmtiles"))
+        assertTrue(r.toString(), r is Nedladdningsresultat.Misslyckad)
+    }
+
+    @Test fun `misslyckat namnbyte på slutet blir Misslyckad och lämnar inga rester`() {
+        // Målet är en mapp med innehåll: varken namnbyte eller borttagning går.
+        val ut = tmp.newFolder("e.pmtiles").also { it.resolve("x").writeText("x") }
+        val r = Nedladdning({ Hamtsvar.Bild(byteArrayOf(2)) }, pausMs = 0)
+            .kor(Nedladdningsplan(katalog.lager("sgu-jordarter")!!, null, orsa, 12..13), null, idag, ut)
+        assertTrue(r.toString(), r is Nedladdningsresultat.Misslyckad)
+        assertTrue(ut.isDirectory)
+        ingaRester()
+    }
+
+    @Test fun `avbrott märks även mellan omförsök`() {
+        var avbryt = false
+        var anrop = 0
+        val r = Nedladdning({ anrop++; avbryt = true; Hamtsvar.Fel("HTTP 503", true) }, pausMs = 0, sov = {})
+            .kor(Nedladdningsplan(katalog.lager("sgu-jordarter")!!, null, orsa, 12..13), null, idag, tmp.root.resolve("f.pmtiles"), avbruten = { avbryt })
+        assertEquals(Nedladdningsresultat.Avbruten, r)
+        assertEquals(1, anrop)
+        ingaRester()
+    }
+
+    @Test fun `två skrivare till samma mål delar aldrig temporärfil`() {
+        val ut = tmp.root.resolve("g.pmtiles")
+        PmtilesSkrivare(ut, Bildtyp.PNG).use { a ->
+            PmtilesSkrivare(ut, Bildtyp.PNG).use { b ->
+                a.lagg(Ruta(12, 2200, 1160), byteArrayOf(1))
+                b.lagg(Ruta(12, 2200, 1160), byteArrayOf(2))
+                assertEquals(2, tmp.root.listFiles()!!.count { it.name.endsWith(".rutor.tmp") })
+                b.avsluta(orsa, "{}")
+            }
+            assertArrayEquals(byteArrayOf(2), PmtilesLasare(ut).ruta(12, 2200, 1160))
+        }
+        ingaRester()
+    }
+
+    @Test fun `samma målfil kan bara reserveras en gång åt gången`() {
+        val f = tmp.root.resolve("h.pmtiles")
+        assertTrue(Malfiler.reservera(f))
+        assertFalse(Malfiler.reservera(File(tmp.root, "./h.pmtiles")))
+        Malfiler.slapp(f)
+        assertTrue(Malfiler.reservera(f))
+        Malfiler.slapp(f)
+    }
 }

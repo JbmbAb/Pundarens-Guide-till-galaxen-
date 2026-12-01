@@ -81,6 +81,43 @@ class Test(unittest.TestCase):
             kp.Token("bara-en-del")
         self.assertNotIn("bara-en-del", str(e.exception))
 
+    def test_samtidiga_missar_for_samma_ruta_lyckas_bada(self):
+        # Två anrop för samma ocachade ruta hämtar samtidigt och skriver till cachen samtidigt.
+        sparr = threading.Barrier(2)
+
+        def hamta(url, huvud):
+            sparr.wait(timeout=5)
+            return 200, "image/png", b"\x89PNGbild"
+
+        with tempfile.TemporaryDirectory() as d:
+            proxy = kp.Proxy(falsk_token(), cache_dir=d, hamta=hamta, idag=lambda: datetime.date(2026, 12, 1))
+            svar, fel = [], []
+
+            def kor():
+                try:
+                    svar.append(proxy.ruta("/lm/topowebb/14/8857/4654.png"))
+                except Exception as e:  # noqa: BLE001
+                    fel.append(e)
+
+            tradar = [threading.Thread(target=kor) for _ in range(2)]
+            for t in tradar:
+                t.start()
+            for t in tradar:
+                t.join(10)
+            self.assertEqual(fel, [])
+            self.assertEqual([s[1] for s in svar], [b"\x89PNGbild"] * 2)
+            filer = os.listdir(d)
+            self.assertEqual(len(filer), 1, filer)
+            self.assertFalse(any(f.endswith(".tmp") for f in filer))
+
+    def test_cachefel_stoppar_inte_svaret(self):
+        with tempfile.TemporaryDirectory() as d:
+            inte_mapp = os.path.join(d, "fil")
+            open(inte_mapp, "w").close()
+            proxy = kp.Proxy(falsk_token(), cache_dir=inte_mapp, hamta=Uppstrom(), idag=lambda: datetime.date(2026, 12, 1))
+            typ, data, cache = proxy.ruta("/lm/topowebb/14/8857/4654.png")
+            self.assertEqual((typ, data, cache), ("image/png", b"\x89PNGbild", "miss"))
+
 
 if __name__ == "__main__":
     unittest.main()
