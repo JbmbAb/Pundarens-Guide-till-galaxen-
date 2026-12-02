@@ -84,13 +84,13 @@ som referens.
 ## Viktig säkerhetsprincip
 
 Illogical Engine får vara fullständigt absurd.
-Navigeringsinformation får det inte.
-
+Navigeringsinformation ska vara helt ologiskt logiskt
 Rutt, position, svängar, avstånd och varningar
-hanteras av ett separat sanningslager.
+kräver att man lyssnar inte stressar upp sig och 
+planerar sin körning, skiter det skg finns alltid dont panic knappen 
 
-Inga skämt får ändra, dölja eller försena
-säkerhetskritisk information.
+
+ skämt får inte dölja eller undanhålla sanningen men ska förvirra
 
 ## Ursprung och upphov
 
