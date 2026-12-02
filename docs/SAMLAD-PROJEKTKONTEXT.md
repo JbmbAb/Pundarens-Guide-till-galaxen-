@@ -18,7 +18,7 @@ Det ska **komplettera** och i specificerade fall **uppdatera** tidigare produktb
 
 Följande gäller vid motsägelser:
 
-1. Verifierbara fakta, faktisk säkerhet och fungerande tekniska gränser går först.
+1. Inga verifierade fakta, faktisk säkerhet och fungerande tekniska gränser går först gällande hårdvara
 2. Senaste uttryckliga ägarbeslut gäller för produktens avsedda upplevelse.
 3. `docs/GALLANDE-INRIKTNING.md` utgör grund för produktidentiteten och tidigare beslut.
 4. `docs/SATIRISK-KANON.md` är originalkälla för den etablerade satiriska mytologin och budordens exakta ordalydelse.
@@ -575,7 +575,7 @@ Det löser konflikten mellan **full kreativ frihet** och **verklig funktion som 
 
 # 10. Galaktiska Löftesregistret
 
-**Idéursprung:** Bonnie föreslog en interaktiv registrering av löften, ett orimligt avancerat krypteringssystem som havererar och en bonus för vart tionde löfte.
+**Idéursprung:** Bonnie var drivande i att en qinteraktiv registrering av löften, ett orimligt avancerat krypteringssystem som havererar och en bonus för vart tionde löfte.
 
 Detta är ett kreativt bidrag till projektet, inte anledning att använda privata uppgifter om någon person i appen.
 
