@@ -1,3 +1,5 @@
+> **TILLÄGG 2026-12-02:** Den styrande produktinriktningen i det här dokumentet är oförändrad. Det faktiska tekniska läget i avsnitt 9 (`prototyp/offline-kedja/`, grenen `etapp2/offline-karta`, version `0.1-etapp2`) är historiskt (etapp 2). Aktuell kod ligger i rotprojektet på `main`, version `0.10-mapillary` (versionCode 11), efter PR #10–#12. Rotappen använder Jetpack Compose sedan etapp 4. Verklig GPS och svensk TTS finns i koden sedan etapp 4; prov på målenheten för `0.10-mapillary` är NOT_VERIFIED. Se [README](../README.md) och [VERSIONER](VERSIONER.md).
+>
 > **TILLÄGG 2026-11-22:** [Samlad projektkontext](SAMLAD-PROJEKTKONTEXT.md) samlar tilläggen från den 21–22 november 2026.
 
 # GÄLLANDE INRIKTNING – Pundarens Guide till Galaxen

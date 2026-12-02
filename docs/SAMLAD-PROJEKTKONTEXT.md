@@ -1,3 +1,5 @@
+> **TILLÄGG 2026-12-02:** Den samlade produktinriktningen från 21–22 november är oförändrad. Avsnitt 16:s modullista saknar `kartlager:api` och `kartlager:http`, som tillkom i etapp 5 (PR #10 och #12). Aktuell appversion är `0.10-mapillary` (versionCode 11) på `main`. Se [README](../README.md) och [VERSIONER](VERSIONER.md).
+
 # Pundarens Guide till Galaxen
 ## Samlad produktkontext, satirisk princip och utvecklingsunderlag
 
