@@ -1,5 +1,8 @@
 # Kartlager: inventering 2026-12-01 (Europe/Stockholm)
 
+> **TILLÄGG 2026-12-02:** Mapillary (gatubilder) lades in i katalogen samma dag, efter den här inventeringen. Lagret finns i `data/kartlager/katalog.json` (id `mapillary`) och beskrivs i [mapillary-2026-12-01.md](mapillary-2026-12-01.md). Tabellen "I appen (ACCEPT)" nedan är den ursprungliga inventeringen och räknar inte upp Mapillary.
+
+
 Ägarens beställning: "Möjlighet att nyttja samtliga kartlager som är godkända och tillgängliga" och
 "Behöver ej vara offline enbart men MÖJLIGHET ska finnas". Varje endpoint är provad från verkstaden
 (HTTP-status och innehållstyp, kartbild 256 px över Orsa i EPSG:3857). Licenserna är lästa i källan

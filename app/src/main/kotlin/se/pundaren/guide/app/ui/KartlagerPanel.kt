@@ -90,7 +90,7 @@ fun KartlagerPanel(
 private fun ProxyRad(s: KartlagerTillstand, kartlager: KartlagerController) {
     var text by remember { mutableStateOf(s.proxy) }
     var fel by remember { mutableStateOf(false) }
-    Text("Kartproxy för Lantmäteriets lager (https, t.ex. via Tailscale Serve på Mimer)", color = GuideColors.OnSurface, fontSize = 14.sp)
+    Text("Kartproxy för Lantmäteriets lager och Mapillary (https, t.ex. via Tailscale Serve på Mimer)", color = GuideColors.OnSurface, fontSize = 14.sp)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         OutlinedTextField(value = text, onValueChange = { text = it; fel = false }, singleLine = true, modifier = Modifier.weight(1f), placeholder = { Text("https://mimer.<tailnet>.ts.net") })
         PillButton("Spara") { fel = !kartlager.sattProxy(text) }

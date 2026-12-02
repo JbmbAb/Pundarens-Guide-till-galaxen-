@@ -1,3 +1,5 @@
+> **TILLÄGG 2026-12-02:** Produktinriktningen nedan är oförändrad. Aktuell appversion och tekniskt läge finns i [README](../README.md) och [VERSIONER](VERSIONER.md): `0.10-mapillary` (versionCode 11) på `main`.
+>
 > **TILLÄGG 2026-11-22:** [Samlad projektkontext](SAMLAD-PROJEKTKONTEXT.md) samlar tilläggen från den 21–22 november 2026.
 
 # PRD – Pundarens Guide till Galaxen
