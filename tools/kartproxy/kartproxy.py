@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Kartproxy för Pundarens Guide: håller nycklar och databasuppgifter på ägarens dator (t.ex. Mimer),
-så att varken API-nycklar, tokens eller databaslösenord någonsin finns i APK:n.
+"""Kartproxy för Pundarens Guide: håller Lantmäteriets nyckel på ägarens dator (t.ex. Mimer),
+så att varken nyckel eller token någonsin finns i APK:n.
 
 Appen ber om vanliga XYZ-rutor:
     /lm/topowebb/{z}/{x}/{y}.png            Topografisk webbkarta (WMTS, EPSG:3857), CC0 t.o.m. 2026-12-31
@@ -16,14 +16,9 @@ Mapillary (gatubilder, CC BY-SA 4.0), bara om MAPILLARY_TOKEN är satt:
     /mly/sekvens/{id}                       bildernas id i sekvensens ordning (för nästa/föregående)
 Mapillarys token skickas bara till Mapillary och syns aldrig i svar, logg eller fil.
 
-Lokal PostGIS (vektorrutor MVT), bara om POSTGIS_DSN är satt (kräver psycopg eller psycopg2):
-    /postgis/lager                                       listar geometritabeller från geometry_columns
-    /postgis/tiles/{schema}.{tabell}/{z}/{x}/{y}.mvt     vektorruta (ST_AsMVT/ST_AsMVTGeom, 204 om tom)
-POSTGIS_DSN och databasuppgifter syns aldrig i svar, logg, felmeddelanden eller fil.
-
 Proxyn byter nyckel + hemlighet (miljövariabeln LANTMATERIET_API_KEY, "nyckel hemlighet") mot en
 OAuth2-token hos Lantmäteriet (client_credentials, giltig 1 h) och förnyar den själv. Varken nyckel
-eller token skrivs till logg, svar eller fil. Utan POSTGIS_DSN används bara standardbiblioteket.
+eller token skrivs till logg, svar eller fil. Bara standardbiblioteket används.
 
 Lyssnar som standard bara på 127.0.0.1. Appen godtar bara https, så exponera proxyn i ditt tailnet
 med Tailscale Serve (HTTPS med ts.net-certifikat), se README.md. Rutorna cachas på disk (standard 7 dygn).
@@ -275,168 +270,10 @@ class Mapillary:
         return {"sekvens": sid, "bilder": ids}
 
 
-PG_NAMN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
-PG_RUTA = re.compile(r"^/postgis/tiles/([A-Za-z_][A-Za-z0-9_]{0,62})\.([A-Za-z_][A-Za-z0-9_]{0,62})/(\d{1,2})/(\d{1,7})/(\d{1,7})\.mvt$")
-PG_MAX_ZOOM = 22
-PG_MAX_OBJEKT = 50000
-PG_SYSTEMSCHEMAN = {"pg_catalog", "information_schema"}
-
-
-def _citera_pg(namn):
-    if not PG_NAMN.match(namn):
-        raise Fel(400, "ogiltigt lagernamn")
-    return '"' + namn.replace('"', '""') + '"'
-
-
-def _anslut_postgis(dsn):
-    try:
-        import psycopg  # type: ignore[import-not-found]
-        conn = psycopg.connect(dsn, connect_timeout=10, autocommit=True, options="-c default_transaction_read_only=on")
-        return conn
-    except ImportError:
-        pass
-    try:
-        import psycopg2  # type: ignore[import-not-found]
-        conn = psycopg2.connect(dsn, connect_timeout=10, options="-c default_transaction_read_only=on")
-        conn.autocommit = True
-        return conn
-    except ImportError:
-        raise Fel(503, "PostGIS kräver psycopg eller psycopg2 i Python-miljön")
-
-
-class Postgis:
-    """Lokal PostGIS bakom proxyn: listar geometry_columns och levererar MVT-vektorrutor.
-    DSN och databasuppgifter lämnar aldrig objektet och syns aldrig i svar, fel eller logg."""
-
-    def __init__(self, dsn, anslut=None, katalog_ttl=60.0):
-        s = (dsn or "").strip()
-        if not s or not (s.startswith("postgresql://") or s.startswith("postgres://") or ("host=" in s and "dbname=" in s)):
-            raise SystemExit("POSTGIS_DSN har fel form (väntar postgresql://... eller nyckel=värde). Värdet skrivs inte ut.")
-        self._dsn = s
-        self._anslut = anslut or _anslut_postgis
-        self._katalog_ttl = float(katalog_ttl)
-        self._las = threading.Lock()
-        self._conn = None
-        self._vitlista = {}
-        self._vitlista_tid = 0.0
-
-    def _stang(self):
-        if self._conn is not None:
-            try:
-                self._conn.close()
-            except Exception:  # noqa: BLE001
-                pass
-            self._conn = None
-
-    def _kor_fraga(self, sql, params=()):
-        with self._las:
-            for forsok in range(2):
-                try:
-                    if self._conn is None:
-                        self._conn = self._anslut(self._dsn)
-                    with self._conn.cursor() as cur:
-                        cur.execute(sql, params)
-                        return cur.fetchall()
-                except Fel:
-                    raise
-                except Exception as e:  # noqa: BLE001 - aldrig DSN eller SQL i felet
-                    self._stang()
-                    if forsok == 1:
-                        raise Fel(502, f"PostGIS svarade med fel ({type(e).__name__})")
-        return []
-
-    def _uppdatera_vitlista(self):
-        rader = self._kor_fraga(
-            "SELECT f_table_schema, f_table_name, f_geometry_column, srid, type "
-            "FROM geometry_columns "
-            "WHERE f_table_schema NOT IN ('pg_catalog', 'information_schema') "
-            "AND f_table_name <> 'spatial_ref_sys' "
-            "ORDER BY f_table_schema, f_table_name, f_geometry_column"
-        )
-        ny = {}
-        for rad in rader:
-            if len(rad) < 5:
-                continue
-            schema, tabell, geom, srid, typ = str(rad[0]), str(rad[1]), str(rad[2]), int(rad[3] or 0), str(rad[4] or "GEOMETRY")
-            if schema in PG_SYSTEMSCHEMAN or tabell == "spatial_ref_sys":
-                continue
-            if not (PG_NAMN.match(schema) and PG_NAMN.match(tabell) and PG_NAMN.match(geom)):
-                continue
-            nyckel = (schema, tabell)
-            if nyckel in ny:
-                continue
-            lid = f"{schema}.{tabell}"
-            ny[nyckel] = {
-                "id": lid,
-                "schema": schema,
-                "tabell": tabell,
-                "geometri": geom,
-                "srid": srid,
-                "typ": typ,
-                "rutor": f"/postgis/tiles/{lid}/{{z}}/{{x}}/{{y}}.mvt",
-            }
-        self._vitlista = ny
-        self._vitlista_tid = time.time()
-        return ny
-
-    def lager(self, tvinga=False):
-        if tvinga or not self._vitlista or time.time() - self._vitlista_tid > self._katalog_ttl:
-            self._uppdatera_vitlista()
-        return list(self._vitlista.values())
-
-    def ruta(self, path):
-        m = PG_RUTA.match(path)
-        if not m:
-            raise Fel(404, "okänd väg")
-        schema, tabell = m.group(1), m.group(2)
-        z, x, y = int(m.group(3)), int(m.group(4)), int(m.group(5))
-        if z > PG_MAX_ZOOM or x >= (1 << z) or y >= (1 << z):
-            raise Fel(404, "rutan finns inte")
-        if time.time() - self._vitlista_tid > self._katalog_ttl or ((schema, tabell) not in self._vitlista and time.time() - self._vitlista_tid > 5.0):
-            self._uppdatera_vitlista()
-        info = self._vitlista.get((schema, tabell))
-        if info is None:
-            raise Fel(404, "okänt PostGIS-lager")
-        q_schema = _citera_pg(info["schema"])
-        q_tabell = _citera_pg(info["tabell"])
-        q_geom = _citera_pg(info["geometri"])
-        srid = int(info["srid"])
-        if srid > 0:
-            sql = (
-                "WITH bounds AS (SELECT ST_TileEnvelope(%s, %s, %s) AS geom), "
-                "mvtgeom AS ("
-                f"SELECT ST_AsMVTGeom(ST_Transform(t.{q_geom}, 3857), bounds.geom, 4096, 64, true) AS geom "
-                f"FROM {q_schema}.{q_tabell} t, bounds "
-                f"WHERE t.{q_geom} IS NOT NULL AND ST_Intersects(t.{q_geom}, ST_Transform(bounds.geom, %s)) "
-                f"LIMIT {PG_MAX_OBJEKT}"
-                ") "
-                "SELECT ST_AsMVT(mvtgeom.*, %s, 4096, 'geom') FROM mvtgeom WHERE geom IS NOT NULL"
-            )
-            rader = self._kor_fraga(sql, (z, x, y, srid, info["id"]))
-        else:
-            sql = (
-                "WITH bounds AS (SELECT ST_TileEnvelope(%s, %s, %s) AS geom), "
-                "mvtgeom AS ("
-                f"SELECT ST_AsMVTGeom(ST_Transform(t.{q_geom}, 3857), bounds.geom, 4096, 64, true) AS geom "
-                f"FROM {q_schema}.{q_tabell} t, bounds "
-                f"WHERE t.{q_geom} IS NOT NULL AND ST_SRID(t.{q_geom}) > 0 "
-                f"AND ST_Intersects(ST_Transform(t.{q_geom}, 3857), bounds.geom) "
-                f"LIMIT {PG_MAX_OBJEKT}"
-                ") "
-                "SELECT ST_AsMVT(mvtgeom.*, %s, 4096, 'geom') FROM mvtgeom WHERE geom IS NOT NULL"
-            )
-            rader = self._kor_fraga(sql, (z, x, y, info["id"]))
-        if not rader or rader[0][0] is None:
-            return b""
-        data = bytes(rader[0][0])
-        return data
-
-
 class Proxy:
-    def __init__(self, token=None, cache_dir=None, cache_dygn=7, hamta=hamta_http, idag=None, mapillary=None, postgis=None):
+    def __init__(self, token, cache_dir=None, cache_dygn=7, hamta=hamta_http, idag=None, mapillary=None):
         self.token = token
         self.mapillary = mapillary
-        self.postgis = postgis
         self.cache_dir = cache_dir
         self.cache_s = cache_dygn * 86400
         self.hamta = hamta
@@ -446,8 +283,6 @@ class Proxy:
         return os.path.join(self.cache_dir, hashlib.sha256(path.encode()).hexdigest()) if self.cache_dir else None
 
     def ruta(self, path):
-        if self.token is None:
-            raise Fel(503, "Lantmäteriet är inte inställt i proxyn (LANTMATERIET_API_KEY saknas)")
         url, typ = uppstrom(path, self.idag() if self.idag else None)
         fil = self._cachefil(path)
         if fil and os.path.exists(fil) and time.time() - os.path.getmtime(fil) < self.cache_s:
@@ -494,30 +329,21 @@ def gor_handler(proxy):
 
         def _svara(self, status, typ, data, extra=None):
             self.send_response(status)
-            if typ is not None:
-                self.send_header("Content-Type", typ)
+            self.send_header("Content-Type", typ)
             self.send_header("Content-Length", str(len(data)))
             for k, v in (extra or {}).items():
                 self.send_header(k, v)
             self.end_headers()
-            if self.command != "HEAD" and data:
+            if self.command != "HEAD":
                 self.wfile.write(data)
 
         def do_GET(self):
             path = urllib.parse.urlsplit(self.path).path
             if path == "/halsa":
-                self._svara(200, "application/json", json.dumps({
-                    "ok": True,
-                    "token": bool(proxy.token and proxy.token.finns()),
-                    "mapillary": proxy.mapillary is not None,
-                    "postgis": proxy.postgis is not None,
-                }).encode())
+                self._svara(200, "application/json", json.dumps({"ok": True, "token": proxy.token.finns(), "mapillary": proxy.mapillary is not None}).encode())
                 return
             if path.startswith("/mly/"):
                 self._mly(path)
-                return
-            if path.startswith("/postgis/"):
-                self._postgis(path)
                 return
             try:
                 typ, data, cache = proxy.ruta(path)
@@ -566,37 +392,10 @@ def gor_handler(proxy):
                 sys.stderr.write("fel: %s\n" % type(e).__name__)
                 self._svara(502, "text/plain; charset=utf-8", "Proxyn kunde inte hämta från Mapillary".encode())
 
-        def _postgis(self, path):
-            pg = proxy.postgis
-            try:
-                if pg is None:
-                    raise Fel(503, "PostGIS är inte inställt i proxyn (POSTGIS_DSN saknas)")
-                if path == "/postgis/lager":
-                    svar = {"lager": pg.lager(tvinga=True)}
-                    self._svara(200, "application/json; charset=utf-8", json.dumps(svar, ensure_ascii=False).encode(), {"Cache-Control": "no-store"})
-                    return
-                if path.startswith("/postgis/tiles/"):
-                    data = pg.ruta(path)
-                    if not data:
-                        self._svara(204, None, b"", {"Cache-Control": "max-age=300"})
-                        return
-                    extra = {"Cache-Control": "max-age=300"}
-                    if "gzip" in (self.headers.get("Accept-Encoding") or ""):
-                        data = gzip.compress(data, 6)
-                        extra["Content-Encoding"] = "gzip"
-                    self._svara(200, "application/vnd.mapbox-vector-tile", data, extra)
-                    return
-                raise Fel(404, "okänd väg")
-            except Fel as e:
-                self._svara(e.status, "text/plain; charset=utf-8", e.text.encode())
-            except Exception as e:  # noqa: BLE001
-                sys.stderr.write("fel: %s\n" % type(e).__name__)
-                self._svara(502, "text/plain; charset=utf-8", "Proxyn kunde inte hämta från PostGIS".encode())
-
         do_HEAD = do_GET
 
         def log_message(self, fmt, *args):
-            # Bara väg och status. Inga huvuden, alltså aldrig token eller DSN.
+            # Bara väg och status. Inga huvuden, alltså aldrig token.
             # Frågedelen (t.ex. var användaren tryckte på kartan) skrivs inte ut.
             args = tuple(re.sub(r"\?[^ \"]*", "?…", a) if isinstance(a, str) else a for a in args)
             sys.stderr.write("%s %s\n" % (self.log_date_time_string(), fmt % args))
@@ -611,23 +410,12 @@ def main():
     ap.add_argument("--cache", default=os.path.expanduser("~/.cache/pundaren-kartproxy"))
     ap.add_argument("--cache-dygn", type=int, default=7)
     a = ap.parse_args()
-    lm_nyckel = os.environ.get("LANTMATERIET_API_KEY")
-    mly_token = os.environ.get("MAPILLARY_TOKEN")
-    pg_dsn = os.environ.get("POSTGIS_DSN")
-    if not (lm_nyckel or mly_token or pg_dsn):
-        raise SystemExit("Minst en av LANTMATERIET_API_KEY, MAPILLARY_TOKEN eller POSTGIS_DSN måste vara satt.")
-    token = Token(lm_nyckel) if lm_nyckel else None
-    mly = Mapillary(mly_token) if mly_token else None
-    pg = Postgis(pg_dsn) if pg_dsn else None
-    proxy = Proxy(token, a.cache, a.cache_dygn, mapillary=mly, postgis=pg)
-    if token is None:
-        print("LANTMATERIET_API_KEY saknas: Lantmäteri-vägarna svarar 503.", file=sys.stderr)
+    mly = Mapillary(os.environ["MAPILLARY_TOKEN"]) if os.environ.get("MAPILLARY_TOKEN") else None
+    proxy = Proxy(Token(os.environ.get("LANTMATERIET_API_KEY")), a.cache, a.cache_dygn, mapillary=mly)
     if mly is None:
         print("MAPILLARY_TOKEN saknas: Mapillary-vägarna svarar 503.", file=sys.stderr)
-    if pg is None:
-        print("POSTGIS_DSN saknas: PostGIS-vägarna svarar 503.", file=sys.stderr)
     srv = ThreadingHTTPServer((a.adress, a.port), gor_handler(proxy))
-    print(f"kartproxy lyssnar på http://{a.adress}:{a.port} (cache {a.cache}). Hemligheter skrivs aldrig ut.", file=sys.stderr)
+    print(f"kartproxy lyssnar på http://{a.adress}:{a.port} (cache {a.cache}). Nyckeln skrivs aldrig ut.", file=sys.stderr)
     srv.serve_forever()
 
 

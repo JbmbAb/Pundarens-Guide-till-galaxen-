@@ -17,7 +17,7 @@ import org.maplibre.android.style.sources.VectorSource
  * Ritar kartlagren (etapp 5) som rasterlager under det egna spåret, rutten och positionen, så att
  * sanningsdatan alltid ligger överst. MapLibre är frånkopplat (MapController) tills ett påslaget lager
  * strömmas online; då, och bara då, kopplas det in. Offlinepaketet och nedladdade lager läses från fil.
- * Vektorlager (Mapillarys täckning och lokal PostGIS) ritas som ytor, linjer och punkter, också under
+ * Vektorlager (Mapillarys täckning och visningsrättsgodkända MVT-lager från Mimers kart-API) ritas som ytor, linjer och punkter, också under
  * sanningsdatan.
  */
 internal class RasterRitare(private val log: (String) -> Unit) {
@@ -64,7 +64,7 @@ internal class RasterRitare(private val log: (String) -> Unit) {
         fun lagg(layer: Layer) { if (style.getLayer(under) != null) style.addLayerBelow(layer, under) else style.addLayer(layer) }
         for (l in lager) {
             if (l.vektor && l.sourceLayer != null) {
-                val farg = l.farg ?: POSTGIS_FARG
+                val farg = l.farg ?: MIMER_FARG
                 style.addSource(VectorSource(KALLA + l.id, TileSet("2.2.0", l.kalla).apply { minZoom = l.minZoom.toFloat(); maxZoom = l.maxZoom.toFloat() }))
                 lagg(FillLayer(LAGER + l.id + YTA, KALLA + l.id).withSourceLayer(l.sourceLayer)
                     .withFilter(Expression.eq(Expression.geometryType(), Expression.literal("Polygon")))
@@ -125,6 +125,6 @@ internal class RasterRitare(private val log: (String) -> Unit) {
         const val LINJE = "-linje"
         const val PUNKT = "-punkt"
         const val MAPILLARY_GRON = "#05CB63"
-        const val POSTGIS_FARG = "#F59E0B"
+        const val MIMER_FARG = "#F59E0B"
     }
 }

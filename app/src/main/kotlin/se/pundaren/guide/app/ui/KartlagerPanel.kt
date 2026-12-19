@@ -68,7 +68,7 @@ fun KartlagerPanel(
             s.katalogfel?.let { Text("Katalogen kunde inte läsas: $it", color = GuideColors.Error, fontSize = 14.sp) }
 
             ProxyRad(s, kartlager)
-            PostgisSektion(s, kartlager)
+            MimerKartApiSektion(s, kartlager)
 
             s.pagaende?.let { p ->
                 Text("Laddar ner ${p.lagerId}: ${p.klara} av ${p.totalt} rutor, ${p.byte / 1_000_000} MB", color = GuideColors.OnSurface, fontSize = 14.sp)
@@ -91,7 +91,7 @@ fun KartlagerPanel(
 private fun ProxyRad(s: KartlagerTillstand, kartlager: KartlagerController) {
     var text by remember { mutableStateOf(s.proxy) }
     var fel by remember { mutableStateOf(false) }
-    Text("Kartproxy för Lantmäteriet, Mapillary och lokal PostGIS (https, t.ex. via Tailscale Serve på Mimer)", color = GuideColors.OnSurface, fontSize = 14.sp)
+    Text("Kartproxy för Lantmäteriet och Mapillary (https, t.ex. via Tailscale Serve på ledig port)", color = GuideColors.OnSurface, fontSize = 14.sp)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         OutlinedTextField(value = text, onValueChange = { text = it; fel = false }, singleLine = true, modifier = Modifier.weight(1f), placeholder = { Text("https://mimer.<tailnet>.ts.net") })
         PillButton("Spara") { fel = !kartlager.sattProxy(text) }
@@ -203,33 +203,44 @@ private fun Nedladdningsval(l: Kartlager, v: Lagerval, kartlager: KartlagerContr
 }
 
 @Composable
-private fun PostgisSektion(s: KartlagerTillstand, kartlager: KartlagerController) {
+private fun MimerKartApiSektion(s: KartlagerTillstand, kartlager: KartlagerController) {
+    var apiText by remember { mutableStateOf(s.mimerApiBas) }
+    var fel by remember { mutableStateOf(false) }
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(GuideColors.SurfaceHigh).padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Lokal PostGIS (via kartproxy)", color = GuideColors.OnSurface, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                Text("Vektorlager från din lokala databas över Tailscale Serve. Avstängt som standard.", color = GuideColors.OnSurfaceVariant, fontSize = 12.sp)
-            }
-            PillButton(if (s.postgisLaddar) "Hämtar…" else "Hämta lager") {
-                if (!s.postgisLaddar) kartlager.hamtaPostgisLager()
-            }
+        Text("Mimer kart-API (visningsrättsstyrt)", color = GuideColors.OnSurface, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+        Text(
+            "Geodata från Mimer går enbart via Mimers befintliga kart-API (/api/tiles/…) med visningsrätts- och " +
+                "behörighetskontroll. Lager utan fastställd visningsrätt hålls avstängda (fail-closed).",
+            color = GuideColors.OnSurfaceVariant, fontSize = 12.sp,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = apiText,
+                onValueChange = { apiText = it; fel = false },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+                placeholder = { Text("https://mimer.<tailnet>.ts.net") },
+            )
+            PillButton("Spara") { fel = !kartlager.sattMimerApiBas(apiText) }
         }
-        if (s.proxy.isBlank()) {
-            Text("Spara kartproxyns https-adress ovan för att hämta PostGIS-lager.", color = GuideColors.Warm, fontSize = 13.sp)
-        }
-        s.postgisFel?.let { Text(it, color = GuideColors.Error, fontSize = 13.sp) }
-        for (l in s.postgisLager) {
+        if (fel) Text("Bara en https-adress utan frågedel godtas.", color = GuideColors.Error, fontSize = 13.sp)
+        for (l in s.mimerLager) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(l.id, color = GuideColors.OnSurface, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                    Text("${l.typ} · EPSG:${l.srid}", color = GuideColors.OnSurfaceVariant, fontSize = 12.sp)
+                    Text(l.titel, color = GuideColors.OnSurface, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Text(
+                        "${l.kalla} · ${if (l.farVisas()) "visningsrätt fastställd" else "visningsrätt ej fastställd (spärrad)"}",
+                        color = if (l.farVisas()) GuideColors.OnSurfaceVariant else GuideColors.Warm,
+                        fontSize = 12.sp,
+                    )
                 }
                 Switch(
-                    checked = l.id in s.postgisValda,
-                    onCheckedChange = { kartlager.vaxlaPostgis(l.id, it) },
+                    checked = l.id in s.mimerValda && l.farVisas(),
+                    enabled = l.farVisas() && s.mimerApiBas.isNotBlank(),
+                    onCheckedChange = { kartlager.vaxlaMimer(l.id, it) },
                 )
             }
         }
