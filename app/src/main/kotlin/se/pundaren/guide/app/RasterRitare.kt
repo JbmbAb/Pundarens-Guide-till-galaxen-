@@ -9,20 +9,20 @@ import org.maplibre.android.style.layers.Layer
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.PropertyFactory
 import org.maplibre.android.style.layers.RasterLayer
+import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.android.style.sources.RasterSource
 import org.maplibre.android.style.sources.TileSet
 import org.maplibre.android.style.sources.VectorSource
 
 /**
- * Ritar kartlagren (etapp 5) som rasterlager under det egna spåret, rutten och positionen, så att
- * sanningsdatan alltid ligger överst. MapLibre är frånkopplat (MapController) tills ett påslaget lager
- * strömmas online; då, och bara då, kopplas det in. Offlinepaketet och nedladdade lager läses från fil.
- * Vektorlager (Mapillarys täckning och lokal PostGIS) ritas som ytor, linjer och punkter, också under
- * sanningsdatan.
+ * Ritar kartlagren (etapp 5) under det egna spåret, rutten och positionen, så att sanningsdatan alltid
+ * ligger överst. MapLibre är frånkopplat (MapController) tills ett påslaget lager strömmas online via
+ * MapLibre; offlinepaket, nedladdade PMTiles och GeoJSON-lager från Mimers behörighetskontrollerade
+ * kart-API ritas utan att MapLibre själv öppnar nätförbindelser.
  */
 internal class RasterRitare(private val log: (String) -> Unit) {
     private var lager: List<Rasterlager> = emptyList()
-    private var ritat: List<Pair<String, String>> = emptyList()
+    private var ritat: List<Triple<String, String, Boolean>> = emptyList()
     private var ritadStil: Style? = null
     private var ansluten = false
 
@@ -38,13 +38,25 @@ internal class RasterRitare(private val log: (String) -> Unit) {
 
     /** Lägger lagren i [style] under [under] (det egna spårets lager). */
     fun rita(style: Style, under: String) {
-        val nyckel = lager.map { it.id to it.kalla }
+        val nyckel = lager.map { Triple(it.id, it.kalla, it.geoJson != null) }
         if (style === ritadStil && nyckel == ritat) {
             lager.forEach { l ->
-                if (l.vektor && l.sourceLayer != null) {
-                    style.getLayer(LAGER + l.id + YTA)?.setProperties(PropertyFactory.fillOpacity(l.opacitet * 0.28f))
-                    style.getLayer(LAGER + l.id + LINJE)?.setProperties(PropertyFactory.lineOpacity(l.opacitet))
-                    style.getLayer(LAGER + l.id + PUNKT)?.setProperties(PropertyFactory.circleOpacity(l.opacitet))
+                if (l.geoJson != null) {
+                    style.getSourceAs<GeoJsonSource>(KALLA + l.id)?.setGeoJson(l.geoJson)
+                    val farg = l.farg ?: MIMER_FARG
+                    style.getLayer(LAGER + l.id + YTA)?.setProperties(
+                        PropertyFactory.fillColor(farg),
+                        PropertyFactory.fillOutlineColor(farg),
+                        PropertyFactory.fillOpacity(l.opacitet * 0.28f),
+                    )
+                    style.getLayer(LAGER + l.id + LINJE)?.setProperties(
+                        PropertyFactory.lineColor(farg),
+                        PropertyFactory.lineOpacity(l.opacitet),
+                    )
+                    style.getLayer(LAGER + l.id + PUNKT)?.setProperties(
+                        PropertyFactory.circleColor(farg),
+                        PropertyFactory.circleOpacity(l.opacitet),
+                    )
                 } else if (l.vektor) {
                     style.getLayer(LAGER + l.id + SEKVENS)?.setProperties(PropertyFactory.lineOpacity(l.opacitet))
                     style.getLayer(LAGER + l.id + OVERSIKT)?.setProperties(PropertyFactory.circleOpacity(l.opacitet))
@@ -56,31 +68,31 @@ internal class RasterRitare(private val log: (String) -> Unit) {
             return
         }
         if (style === ritadStil) {
-            ritat.forEach { (id, _) ->
+            ritat.forEach { (id, _, _) ->
                 for (del in listOf("", OVERSIKT, SEKVENS, BILD, YTA, LINJE, PUNKT)) style.removeLayer(LAGER + id + del)
                 style.removeSource(KALLA + id)
             }
         }
         fun lagg(layer: Layer) { if (style.getLayer(under) != null) style.addLayerBelow(layer, under) else style.addLayer(layer) }
         for (l in lager) {
-            if (l.vektor && l.sourceLayer != null) {
-                val farg = l.farg ?: POSTGIS_FARG
-                style.addSource(VectorSource(KALLA + l.id, TileSet("2.2.0", l.kalla).apply { minZoom = l.minZoom.toFloat(); maxZoom = l.maxZoom.toFloat() }))
-                lagg(FillLayer(LAGER + l.id + YTA, KALLA + l.id).withSourceLayer(l.sourceLayer)
+            if (l.geoJson != null) {
+                val farg = l.farg ?: MIMER_FARG
+                style.addSource(GeoJsonSource(KALLA + l.id, l.geoJson))
+                lagg(FillLayer(LAGER + l.id + YTA, KALLA + l.id)
                     .withFilter(Expression.eq(Expression.geometryType(), Expression.literal("Polygon")))
                     .withProperties(
                         PropertyFactory.fillColor(farg),
                         PropertyFactory.fillOpacity(l.opacitet * 0.28f),
                         PropertyFactory.fillOutlineColor(farg),
                     ))
-                lagg(LineLayer(LAGER + l.id + LINJE, KALLA + l.id).withSourceLayer(l.sourceLayer)
+                lagg(LineLayer(LAGER + l.id + LINJE, KALLA + l.id)
                     .withFilter(Expression.eq(Expression.geometryType(), Expression.literal("LineString")))
                     .withProperties(
                         PropertyFactory.lineColor(farg),
                         PropertyFactory.lineWidth(2.5f),
                         PropertyFactory.lineOpacity(l.opacitet),
                     ))
-                lagg(CircleLayer(LAGER + l.id + PUNKT, KALLA + l.id).withSourceLayer(l.sourceLayer)
+                lagg(CircleLayer(LAGER + l.id + PUNKT, KALLA + l.id)
                     .withFilter(Expression.eq(Expression.geometryType(), Expression.literal("Point")))
                     .withProperties(
                         PropertyFactory.circleColor(farg),
@@ -112,7 +124,7 @@ internal class RasterRitare(private val log: (String) -> Unit) {
         }
         ritadStil = style
         ritat = nyckel
-        if (lager.isNotEmpty()) log("KARTA kartlager ${lager.joinToString { "${it.id}${if (it.online) "" else " (fil)"}" }}")
+        if (lager.isNotEmpty()) log("KARTA kartlager ${lager.joinToString { "${it.id}${if (it.geoJson != null) " (geojson)" else if (it.online) "" else " (fil)"}" }}")
     }
 
     private companion object {
@@ -125,6 +137,6 @@ internal class RasterRitare(private val log: (String) -> Unit) {
         const val LINJE = "-linje"
         const val PUNKT = "-punkt"
         const val MAPILLARY_GRON = "#05CB63"
-        const val POSTGIS_FARG = "#F59E0B"
+        const val MIMER_FARG = "#F59E0B"
     }
 }

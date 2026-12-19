@@ -9,10 +9,9 @@ import java.net.HttpURLConnection
 import java.net.URI
 
 /**
- * Hämtar en kartruta över https med JDK:ns HttpURLConnection. Skickar ett eget User-Agent som
- * namnger appen (OSMF:s och andra källors krav), följer inga omdirigeringar till http och godtar
- * bara bildsvar. Ingen nyckel och ingen token skickas härifrån: Lantmäteriets lager går via ägarens
- * kartproxy, som håller nyckeln.
+ * Hämtar en kartruta eller JSON över https med JDK:ns HttpURLConnection. Skickar ett eget User-Agent
+ * som namnger appen (OSMF:s och andra källors krav), följer inga omdirigeringar (så varken trafik eller
+ * eventuell Authorization-header kan läcka till http eller annan värd).
  */
 class HttpsHamtare(
     private val userAgent: String,
@@ -55,9 +54,16 @@ class HttpsHamtare(
         }
     }
 
-    /** Hämtar JSON över https (gatubilder via kartproxyn). Kastar aldrig; fel blir [Textsvar.Fel]. */
-    override fun hamtaText(adress: String): Textsvar {
+    /** Hämtar JSON över https (gatubilder via kartproxyn, eller visningsrättsbesked från Mimer). */
+    override fun hamtaText(adress: String): Textsvar = hamtaText(adress, bearerToken = null)
+
+    /**
+     * Hämtar JSON över https med valfri Bearer-token (för Mimers kart-API). Token skickas enbart över
+     * https utan omdirigeringar och ingår aldrig i felmeddelanden.
+     */
+    fun hamtaText(adress: String, bearerToken: String?): Textsvar {
         if (!adress.startsWith("https://")) return Textsvar.Fel("bara https tillåts")
+        val renToken = bearerToken?.trim()?.takeIf { it.isNotEmpty() && !it.any { c -> c == '\r' || c == '\n' } }
         val conn = try {
             URI(adress).toURL().openConnection() as HttpURLConnection
         } catch (e: Exception) {
@@ -69,6 +75,7 @@ class HttpsHamtare(
             conn.readTimeout = timeoutMs
             conn.setRequestProperty("User-Agent", userAgent)
             conn.setRequestProperty("Accept", "application/json")
+            if (renToken != null) conn.setRequestProperty("Authorization", "Bearer $renToken")
             val status = conn.responseCode
             if (status != 200) {
                 Textsvar.Fel("HTTP $status")
