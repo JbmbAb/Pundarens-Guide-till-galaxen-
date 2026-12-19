@@ -76,3 +76,44 @@ inte uttryckligen tillåter det.
 
 Prövat 2026-12-01 i verkstaden med ägarens nyckel: alla `/mly`-vägar gav 200, bildfilen var en JPEG, och
 nyckeln fanns inte i svar eller logg.
+
+
+## Lokal PostGIS (via Tailscale Serve)
+
+Om du har en lokal PostgreSQL/PostGIS-databas på hemnätverket (t.ex. `192.168.50.132:33297`) kan kartproxyn
+exponera dess geometritabeller som Mapbox Vector Tiles (MVT) över HTTPS i ditt tailnet, utan att databasen
+eller lösenordet någonsin exponeras i appen.
+
+1. Installera PostgreSQL-drivrutinen i Python på Mimer (krävs bara om `POSTGIS_DSN` används):
+
+```powershell
+python -m pip install "psycopg[binary]"
+```
+
+2. Sätt `POSTGIS_DSN` i PowerShell-sessionen (skrivs aldrig till fil, logg eller git) och starta proxyn:
+
+```powershell
+$env:POSTGIS_DSN = "postgresql://<användare>:<lösenord>@192.168.50.132:33297/<databas>"
+python tools/kartproxy/kartproxy.py --port 8787
+```
+
+Proxyn kan startas med enbart `POSTGIS_DSN`, eller tillsammans med `LANTMATERIET_API_KEY` och `MAPILLARY_TOKEN`.
+
+3. Exponera proxyn med HTTPS i ditt tailnet via Tailscale Serve (appen tillåter bara `https://`):
+
+```powershell
+tailscale serve --bg 8787
+```
+
+(Om port 443 redan används kan du i stället köra `tailscale serve --bg --https=8787 8787` och ange `https://mimer.<tailnet>.ts.net:8787` i appen.)
+
+### Vägar för PostGIS
+
+| Väg | Innehåll |
+|---|---|
+| `/halsa` | JSON med `"postgis": true/false` (utan hemligheter) |
+| `/postgis/lager` | Listar tillgängliga geometritabeller från `geometry_columns` (exkl. systemscheman) |
+| `/postgis/tiles/{schema}.{tabell}/{z}/{x}/{y}.mvt` | Vektorruta (MVT, `ST_AsMVT`/`ST_AsMVTGeom` i EPSG:3857); svarar `204` om rutan är tom |
+
+Bara tabeller som finns i `geometry_columns` (och har giltiga identifierare) tillåts, anslutningen öppnas
+skrivskyddad (`default_transaction_read_only=on`) och `POSTGIS_DSN` syns aldrig i svar, felmeddelanden eller logg.

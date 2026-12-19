@@ -68,6 +68,7 @@ fun KartlagerPanel(
             s.katalogfel?.let { Text("Katalogen kunde inte läsas: $it", color = GuideColors.Error, fontSize = 14.sp) }
 
             ProxyRad(s, kartlager)
+            PostgisSektion(s, kartlager)
 
             s.pagaende?.let { p ->
                 Text("Laddar ner ${p.lagerId}: ${p.klara} av ${p.totalt} rutor, ${p.byte / 1_000_000} MB", color = GuideColors.OnSurface, fontSize = 14.sp)
@@ -90,7 +91,7 @@ fun KartlagerPanel(
 private fun ProxyRad(s: KartlagerTillstand, kartlager: KartlagerController) {
     var text by remember { mutableStateOf(s.proxy) }
     var fel by remember { mutableStateOf(false) }
-    Text("Kartproxy för Lantmäteriets lager och Mapillary (https, t.ex. via Tailscale Serve på Mimer)", color = GuideColors.OnSurface, fontSize = 14.sp)
+    Text("Kartproxy för Lantmäteriet, Mapillary och lokal PostGIS (https, t.ex. via Tailscale Serve på Mimer)", color = GuideColors.OnSurface, fontSize = 14.sp)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         OutlinedTextField(value = text, onValueChange = { text = it; fel = false }, singleLine = true, modifier = Modifier.weight(1f), placeholder = { Text("https://mimer.<tailnet>.ts.net") })
         PillButton("Spara") { fel = !kartlager.sattProxy(text) }
@@ -199,4 +200,38 @@ private fun Nedladdningsval(l: Kartlager, v: Lagerval, kartlager: KartlagerContr
         Grindbesked.Tillaten -> PillButton("Ladda ner", primary = true) { kartlager.laddaNer(l, v.ar, omrade, fran..till, namn); oppen = false }
     }
     PillButton("Stäng") { oppen = false }
+}
+
+@Composable
+private fun PostgisSektion(s: KartlagerTillstand, kartlager: KartlagerController) {
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(GuideColors.SurfaceHigh).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Lokal PostGIS (via kartproxy)", color = GuideColors.OnSurface, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Text("Vektorlager från din lokala databas över Tailscale Serve. Avstängt som standard.", color = GuideColors.OnSurfaceVariant, fontSize = 12.sp)
+            }
+            PillButton(if (s.postgisLaddar) "Hämtar…" else "Hämta lager") {
+                if (!s.postgisLaddar) kartlager.hamtaPostgisLager()
+            }
+        }
+        if (s.proxy.isBlank()) {
+            Text("Spara kartproxyns https-adress ovan för att hämta PostGIS-lager.", color = GuideColors.Warm, fontSize = 13.sp)
+        }
+        s.postgisFel?.let { Text(it, color = GuideColors.Error, fontSize = 13.sp) }
+        for (l in s.postgisLager) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(l.id, color = GuideColors.OnSurface, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Text("${l.typ} · EPSG:${l.srid}", color = GuideColors.OnSurfaceVariant, fontSize = 12.sp)
+                }
+                Switch(
+                    checked = l.id in s.postgisValda,
+                    onCheckedChange = { kartlager.vaxlaPostgis(l.id, it) },
+                )
+            }
+        }
+    }
 }
