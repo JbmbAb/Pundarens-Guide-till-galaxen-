@@ -2,7 +2,9 @@ package se.pundaren.guide.app
 
 import org.maplibre.android.MapLibre
 import org.maplibre.android.maps.Style
+import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.layers.CircleLayer
+import org.maplibre.android.style.layers.FillLayer
 import org.maplibre.android.style.layers.Layer
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.PropertyFactory
@@ -15,7 +17,7 @@ import org.maplibre.android.style.sources.VectorSource
  * Ritar kartlagren (etapp 5) som rasterlager under det egna spåret, rutten och positionen, så att
  * sanningsdatan alltid ligger överst. MapLibre är frånkopplat (MapController) tills ett påslaget lager
  * strömmas online; då, och bara då, kopplas det in. Offlinepaketet och nedladdade lager läses från fil.
- * Vektorlager (Mapillarys täckning) ritas som tunna linjer (sekvenser) och punkter (bilder), också under
+ * Vektorlager (Mapillarys täckning och lokal PostGIS) ritas som ytor, linjer och punkter, också under
  * sanningsdatan.
  */
 internal class RasterRitare(private val log: (String) -> Unit) {
@@ -39,7 +41,11 @@ internal class RasterRitare(private val log: (String) -> Unit) {
         val nyckel = lager.map { it.id to it.kalla }
         if (style === ritadStil && nyckel == ritat) {
             lager.forEach { l ->
-                if (l.vektor) {
+                if (l.vektor && l.sourceLayer != null) {
+                    style.getLayer(LAGER + l.id + YTA)?.setProperties(PropertyFactory.fillOpacity(l.opacitet * 0.28f))
+                    style.getLayer(LAGER + l.id + LINJE)?.setProperties(PropertyFactory.lineOpacity(l.opacitet))
+                    style.getLayer(LAGER + l.id + PUNKT)?.setProperties(PropertyFactory.circleOpacity(l.opacitet))
+                } else if (l.vektor) {
                     style.getLayer(LAGER + l.id + SEKVENS)?.setProperties(PropertyFactory.lineOpacity(l.opacitet))
                     style.getLayer(LAGER + l.id + OVERSIKT)?.setProperties(PropertyFactory.circleOpacity(l.opacitet))
                     style.getLayer(LAGER + l.id + BILD)?.setProperties(PropertyFactory.circleOpacity(l.opacitet))
@@ -51,12 +57,40 @@ internal class RasterRitare(private val log: (String) -> Unit) {
         }
         if (style === ritadStil) {
             ritat.forEach { (id, _) ->
-                for (del in listOf("", OVERSIKT, SEKVENS, BILD)) style.removeLayer(LAGER + id + del)
+                for (del in listOf("", OVERSIKT, SEKVENS, BILD, YTA, LINJE, PUNKT)) style.removeLayer(LAGER + id + del)
                 style.removeSource(KALLA + id)
             }
         }
         fun lagg(layer: Layer) { if (style.getLayer(under) != null) style.addLayerBelow(layer, under) else style.addLayer(layer) }
         for (l in lager) {
+            if (l.vektor && l.sourceLayer != null) {
+                val farg = l.farg ?: POSTGIS_FARG
+                style.addSource(VectorSource(KALLA + l.id, TileSet("2.2.0", l.kalla).apply { minZoom = l.minZoom.toFloat(); maxZoom = l.maxZoom.toFloat() }))
+                lagg(FillLayer(LAGER + l.id + YTA, KALLA + l.id).withSourceLayer(l.sourceLayer)
+                    .withFilter(Expression.eq(Expression.geometryType(), Expression.literal("Polygon")))
+                    .withProperties(
+                        PropertyFactory.fillColor(farg),
+                        PropertyFactory.fillOpacity(l.opacitet * 0.28f),
+                        PropertyFactory.fillOutlineColor(farg),
+                    ))
+                lagg(LineLayer(LAGER + l.id + LINJE, KALLA + l.id).withSourceLayer(l.sourceLayer)
+                    .withFilter(Expression.eq(Expression.geometryType(), Expression.literal("LineString")))
+                    .withProperties(
+                        PropertyFactory.lineColor(farg),
+                        PropertyFactory.lineWidth(2.5f),
+                        PropertyFactory.lineOpacity(l.opacitet),
+                    ))
+                lagg(CircleLayer(LAGER + l.id + PUNKT, KALLA + l.id).withSourceLayer(l.sourceLayer)
+                    .withFilter(Expression.eq(Expression.geometryType(), Expression.literal("Point")))
+                    .withProperties(
+                        PropertyFactory.circleColor(farg),
+                        PropertyFactory.circleRadius(5f),
+                        PropertyFactory.circleOpacity(l.opacitet),
+                        PropertyFactory.circleStrokeColor("#FFFFFF"),
+                        PropertyFactory.circleStrokeWidth(1.5f),
+                    ))
+                continue
+            }
             if (l.vektor) {
                 style.addSource(VectorSource(KALLA + l.id, TileSet("2.2.0", l.kalla).apply { minZoom = l.minZoom.toFloat(); maxZoom = l.maxZoom.toFloat() }))
                 // Mapillarys rutor: "overview" (z0–5), "sequence" (z6–14), "image" (z14).
@@ -87,6 +121,10 @@ internal class RasterRitare(private val log: (String) -> Unit) {
         const val OVERSIKT = "-oversikt"
         const val SEKVENS = "-sekvens"
         const val BILD = "-bild"
+        const val YTA = "-yta"
+        const val LINJE = "-linje"
+        const val PUNKT = "-punkt"
         const val MAPILLARY_GRON = "#05CB63"
+        const val POSTGIS_FARG = "#F59E0B"
     }
 }

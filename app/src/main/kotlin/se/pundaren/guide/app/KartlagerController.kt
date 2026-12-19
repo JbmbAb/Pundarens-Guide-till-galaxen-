@@ -24,14 +24,19 @@ import se.pundaren.guide.kartlager.Nedladdningsplan
 import se.pundaren.guide.kartlager.Nedladdningsresultat
 import se.pundaren.guide.kartlager.OfflineGrind
 import se.pundaren.guide.kartlager.PmtilesLasare
+import se.pundaren.guide.kartlager.Postgis
+import se.pundaren.guide.kartlager.PostgisLager
+import se.pundaren.guide.kartlager.Textsvar
 import se.pundaren.guide.kartlager.Visningslage
 import se.pundaren.guide.kartlager.http.HttpsHamtare
 import java.io.File
 import java.time.LocalDate
+import kotlin.math.abs
 
 /**
  * Ett lager som kartan ska rita, nedersta först. [kalla] är en rutmall eller pmtiles://file://…
- * [vektor] betyder vektorrutor (Mapillarys täckning), som ritas som linjer och punkter i stället för bild.
+ * [vektor] betyder vektorrutor (Mapillarys täckning när [sourceLayer] är null, eller ett lokalt
+ * PostGIS-lager när [sourceLayer] är satt).
  */
 data class Rasterlager(
     val id: String,
@@ -41,6 +46,8 @@ data class Rasterlager(
     val maxZoom: Int,
     val opacitet: Float,
     val vektor: Boolean = false,
+    val sourceLayer: String? = null,
+    val farg: String? = null,
 )
 
 /** En nedladdad fil för ett lager. */
@@ -56,27 +63,53 @@ data class KartlagerTillstand(
     val nedladdade: List<NedladdadFil>,
     val pagaende: Pagaende? = null,
     val meddelande: String? = null,
+    val postgisLager: List<PostgisLager> = emptyList(),
+    val postgisValda: Set<String> = emptySet(),
+    val postgisLaddar: Boolean = false,
+    val postgisFel: String? = null,
 ) {
     /**
      * Det som ska ritas: påslagna lager som går att visa just nu (online med adress, eller fil som finns).
      * Under [navigering] tas lager med en visare (Mapillary) bort: Mapillarys villkor förbjuder användning
-     * tillsammans med sväng-för-sväng-vägledning.
+     * tillsammans med sväng-för-sväng-vägledning. Lokala PostGIS-lager visas ovanpå kataloglagren men
+     * under sanningsdatan.
      */
     fun rasterlager(idag: LocalDate, navigering: Boolean = false): List<Rasterlager> {
-        val k = katalog ?: return emptyList()
-        return lista.pa.mapNotNull { v ->
-            val l = k.lager(v.id) ?: return@mapNotNull null
-            if (navigering && l.visare != null) return@mapNotNull null
-            when (val lage = v.lage) {
-                is Visningslage.Offline -> if (l.typ == Lagertyp.VEKTOR) null else nedladdade.firstOrNull { it.lagerId == l.id && it.fil.name == lage.fil }?.let {
-                    Rasterlager(l.id, "pmtiles://file://" + it.fil.absolutePath, false, l.minZoom, l.maxZoom, v.opacitet)
-                }
-                Visningslage.Online -> {
-                    if (l.upphort(idag)) return@mapNotNull null
-                    Adresser.mapLibreMall(l, proxy, v.ar)?.let { Rasterlager(l.id, it, true, l.minZoom, l.maxZoom, v.opacitet, vektor = l.typ == Lagertyp.VEKTOR) }
+        val katalogLager = katalog?.let { k ->
+            lista.pa.mapNotNull { v ->
+                val l = k.lager(v.id) ?: return@mapNotNull null
+                if (navigering && l.visare != null) return@mapNotNull null
+                when (val lage = v.lage) {
+                    is Visningslage.Offline -> if (l.typ == Lagertyp.VEKTOR) null else nedladdade.firstOrNull { it.lagerId == l.id && it.fil.name == lage.fil }?.let {
+                        Rasterlager(l.id, "pmtiles://file://" + it.fil.absolutePath, false, l.minZoom, l.maxZoom, v.opacitet)
+                    }
+                    Visningslage.Online -> {
+                        if (l.upphort(idag)) return@mapNotNull null
+                        Adresser.mapLibreMall(l, proxy, v.ar)?.let { Rasterlager(l.id, it, true, l.minZoom, l.maxZoom, v.opacitet, vektor = l.typ == Lagertyp.VEKTOR) }
+                    }
                 }
             }
-        }
+        } ?: emptyList()
+
+        val pgLager = postgisLager
+            .filter { it.id in postgisValda }
+            .mapNotNull { l ->
+                Postgis.rutMall(proxy, l.id)?.let { mall ->
+                    Rasterlager(
+                        id = "pg-${l.id}",
+                        kalla = mall,
+                        online = true,
+                        minZoom = 0,
+                        maxZoom = 22,
+                        opacitet = 0.85f,
+                        vektor = true,
+                        sourceLayer = l.id,
+                        farg = postgisFarg(l.id),
+                    )
+                }
+            }
+
+        return katalogLager + pgLager
     }
 
     /** Proxyn att fråga om gatubilder, om Mapillary-lagret är påslaget och går att visa just nu. Annars null. */
@@ -89,9 +122,16 @@ data class KartlagerTillstand(
 
     /** Upphovet för allt som syns, i ritordning. Visas alltid i klartext på kartan. */
     fun upphov(idag: LocalDate, navigering: Boolean = false): List<String> {
-        val k = katalog ?: return emptyList()
-        val ids = rasterlager(idag, navigering).map { it.id }.toSet()
-        return lista.pa.filter { it.id in ids }.mapNotNull { k.lager(it.id)?.upphov }.distinct()
+        val synliga = rasterlager(idag, navigering)
+        val ids = synliga.map { it.id }.toSet()
+        val franKatalog = katalog?.let { k -> lista.pa.filter { it.id in ids }.mapNotNull { k.lager(it.id)?.upphov } } ?: emptyList()
+        val harPg = synliga.any { it.sourceLayer != null }
+        return (franKatalog + if (harPg) listOf("Lokal PostGIS (via kartproxy)") else emptyList()).distinct()
+    }
+
+    private companion object {
+        val POSTGIS_FARGER = listOf("#F59E0B", "#38BDF8", "#A78BFA", "#FB7185", "#34D399", "#F97316")
+        fun postgisFarg(id: String): String = POSTGIS_FARGER[abs(id.hashCode()) % POSTGIS_FARGER.size]
     }
 }
 
@@ -107,6 +147,7 @@ class KartlagerController(private val context: Context, private val scope: Corou
     private val katalogfel: String?
     private val katalogDir = File(context.getExternalFilesDir(null) ?: context.filesDir, "kartlager")
     private var jobb: Job? = null
+    private var postgisJobb: Job? = null
     @Volatile private var avbryt = false
 
     init {
@@ -122,6 +163,12 @@ class KartlagerController(private val context: Context, private val scope: Corou
             lista = katalog?.let { Lagerlista.avkoda(prefs.getString("val", null), it) } ?: Lagerlista(emptyList()),
             proxy = prefs.getString("proxy", "").orEmpty(),
             nedladdade = lasNedladdade(),
+            postgisValda = prefs.getString("postgis_valda", "")
+                .orEmpty()
+                .split(',')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toSet(),
         ),
     )
     val state: StateFlow<KartlagerTillstand> = _state.asStateFlow()
@@ -141,6 +188,49 @@ class KartlagerController(private val context: Context, private val scope: Corou
     fun flytta(id: String, steg: Int) = spara(_state.value.lista.flytta(id, steg))
     fun ar(id: String, ar: String) { katalog?.let { spara(_state.value.lista.ar(it, id, ar)) } }
     fun lage(id: String, lage: Visningslage) = spara(_state.value.lista.lage(id, lage))
+
+    fun vaxlaPostgis(id: String, pa: Boolean) {
+        val nya = if (pa) _state.value.postgisValda + id else _state.value.postgisValda - id
+        _state.update { it.copy(postgisValda = nya) }
+        prefs.edit().putString("postgis_valda", nya.sorted().joinToString(",")).apply()
+    }
+
+    /** Hämtar lista över tillgängliga PostGIS-lager från kartproxyns /postgis/lager. */
+    fun hamtaPostgisLager() {
+        val adress = Postgis.lagerAdress(_state.value.proxy)
+        if (adress == null) {
+            _state.update { it.copy(postgisFel = "Ange en giltig https-adress till kartproxyn först.", postgisLaddar = false) }
+            return
+        }
+        postgisJobb?.cancel()
+        _state.update { it.copy(postgisLaddar = true, postgisFel = null) }
+        postgisJobb = scope.launch {
+            val hamtare = HttpsHamtare("PundarensGuide/${BuildInfo.VERSION} (privat app; se.pundaren.guide)")
+            val svar = withContext(Dispatchers.IO) { hamtare.hamtaText(adress) }
+            when (svar) {
+                is Textsvar.Text -> {
+                    val res = runCatching { Postgis.parseLager(svar.text) }
+                    res.onSuccess { lager ->
+                        log("KARTLAGER PostGIS ${lager.size} lager hämtade")
+                        _state.update {
+                            it.copy(
+                                postgisLager = lager,
+                                postgisLaddar = false,
+                                postgisFel = if (lager.isEmpty()) "Inga geometritabeller hittades i PostGIS." else null,
+                            )
+                        }
+                    }.onFailure { e ->
+                        log("KARTLAGER PostGIS tolkningsfel: ${e.message}")
+                        _state.update { it.copy(postgisLaddar = false, postgisFel = "Kunde inte tolka PostGIS-svar: ${e.message}") }
+                    }
+                }
+                is Textsvar.Fel -> {
+                    log("KARTLAGER PostGIS fel: ${svar.skal}")
+                    _state.update { it.copy(postgisLaddar = false, postgisFel = "Kunde inte hämta PostGIS-lager (${svar.skal}).") }
+                }
+            }
+        }
+    }
 
     /** Proxyns adress. Bara https godtas; en ogiltig adress sparas inte. */
     fun sattProxy(adress: String): Boolean {
@@ -211,6 +301,7 @@ class KartlagerController(private val context: Context, private val scope: Corou
     fun close() {
         avbryt = true
         jobb?.cancel()
+        postgisJobb?.cancel()
     }
 
     fun taBort(fil: NedladdadFil) {
