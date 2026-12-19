@@ -28,6 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import se.pundaren.guide.app.KartlagerController
@@ -68,7 +69,7 @@ fun KartlagerPanel(
             s.katalogfel?.let { Text("Katalogen kunde inte läsas: $it", color = GuideColors.Error, fontSize = 14.sp) }
 
             ProxyRad(s, kartlager)
-            MimerKartApiSektion(s, kartlager)
+            MimerKartApiSektion(s, kartlager, synligt)
 
             s.pagaende?.let { p ->
                 Text("Laddar ner ${p.lagerId}: ${p.klara} av ${p.totalt} rutor, ${p.byte / 1_000_000} MB", color = GuideColors.OnSurface, fontSize = 14.sp)
@@ -203,19 +204,27 @@ private fun Nedladdningsval(l: Kartlager, v: Lagerval, kartlager: KartlagerContr
 }
 
 @Composable
-private fun MimerKartApiSektion(s: KartlagerTillstand, kartlager: KartlagerController) {
+private fun MimerKartApiSektion(s: KartlagerTillstand, kartlager: KartlagerController, synligt: () -> Omrade?) {
     var apiText by remember { mutableStateOf(s.mimerApiBas) }
+    var tokenText by remember { mutableStateOf("") }
+    var visaToken by remember { mutableStateOf(false) }
     var fel by remember { mutableStateOf(false) }
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(GuideColors.SurfaceHigh).padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text("Mimer kart-API (visningsrättsstyrt)", color = GuideColors.OnSurface, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-        Text(
-            "Geodata från Mimer går enbart via Mimers befintliga kart-API (/api/tiles/…) med visningsrätts- och " +
-                "behörighetskontroll. Lager utan fastställd visningsrätt hålls avstängda (fail-closed).",
-            color = GuideColors.OnSurfaceVariant, fontSize = 12.sp,
-        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Mimer kart-API (visningsrättsstyrt)", color = GuideColors.OnSurface, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Hämtar visningsrättsbesked automatiskt från /api/map/display/layers. Lager som Mimer godkänner blir påslagbara direkt.",
+                    color = GuideColors.OnSurfaceVariant, fontSize = 12.sp,
+                )
+            }
+            PillButton(if (s.mimerLaddar) "Hämtar…" else "Uppdatera") {
+                if (!s.mimerLaddar) kartlager.hamtaMimerLager(synligt())
+            }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
                 value = apiText,
@@ -224,15 +233,33 @@ private fun MimerKartApiSektion(s: KartlagerTillstand, kartlager: KartlagerContr
                 modifier = Modifier.weight(1f),
                 placeholder = { Text("https://mimer.<tailnet>.ts.net") },
             )
-            PillButton("Spara") { fel = !kartlager.sattMimerApiBas(apiText) }
+            PillButton("Spara") { fel = !kartlager.sattMimerApiBas(apiText, synligt()) }
         }
         if (fel) Text("Bara en https-adress utan frågedel godtas.", color = GuideColors.Error, fontSize = 13.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            PillButton(if (s.mimerHarToken) "Ändra token (sparad)" else "Behörighetstoken (valfri)") { visaToken = !visaToken }
+            if (s.mimerHarToken) PillButton("Rensa token") { tokenText = ""; kartlager.sattMimerToken("", synligt()) }
+        }
+        if (visaToken) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = tokenText,
+                    onValueChange = { tokenText = it },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.weight(1f),
+                    placeholder = { Text("Bearer-token från Mimer") },
+                )
+                PillButton("Spara") { kartlager.sattMimerToken(tokenText, synligt()); tokenText = ""; visaToken = false }
+            }
+        }
+        s.mimerFel?.let { Text(it, color = GuideColors.Error, fontSize = 13.sp) }
         for (l in s.mimerLager) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(l.titel, color = GuideColors.OnSurface, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                     Text(
-                        "${l.kalla} · ${if (l.farVisas()) "visningsrätt fastställd" else "visningsrätt ej fastställd (spärrad)"}",
+                        "${l.kalla} · ${if (l.farVisas()) (l.upphov ?: "visningsrätt fastställd") else l.statusSv}",
                         color = if (l.farVisas()) GuideColors.OnSurfaceVariant else GuideColors.Warm,
                         fontSize = 12.sp,
                     )

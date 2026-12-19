@@ -25,7 +25,9 @@ import se.pundaren.guide.kartlager.Nedladdning
 import se.pundaren.guide.kartlager.Nedladdningsplan
 import se.pundaren.guide.kartlager.Nedladdningsresultat
 import se.pundaren.guide.kartlager.OfflineGrind
+import se.pundaren.guide.kartlager.Omrade
 import se.pundaren.guide.kartlager.PmtilesLasare
+import se.pundaren.guide.kartlager.Textsvar
 import se.pundaren.guide.kartlager.Visningslage
 import se.pundaren.guide.kartlager.http.HttpsHamtare
 import java.io.File
@@ -63,8 +65,11 @@ data class KartlagerTillstand(
     val pagaende: Pagaende? = null,
     val meddelande: String? = null,
     val mimerApiBas: String = "",
+    val mimerHarToken: Boolean = false,
     val mimerLager: List<MimerLager> = MimerKartApi.KANDA_LAGER,
     val mimerValda: Set<String> = emptySet(),
+    val mimerLaddar: Boolean = false,
+    val mimerFel: String? = null,
 ) {
     /**
      * Det som ska ritas: påslagna lager som går att visa just nu (online med adress, eller fil som finns).
@@ -102,7 +107,7 @@ data class KartlagerTillstand(
                         opacitet = 0.85f,
                         vektor = l.vektor,
                         sourceLayer = l.sourceLayer,
-                        farg = mimerFarg(l.id),
+                        farg = l.farg ?: mimerFarg(l.id),
                     )
                 }
             }
@@ -145,6 +150,7 @@ class KartlagerController(private val context: Context, private val scope: Corou
     private val katalogfel: String?
     private val katalogDir = File(context.getExternalFilesDir(null) ?: context.filesDir, "kartlager")
     private var jobb: Job? = null
+    private var mimerJobb: Job? = null
     @Volatile private var avbryt = false
 
     init {
@@ -161,6 +167,7 @@ class KartlagerController(private val context: Context, private val scope: Corou
             proxy = prefs.getString("proxy", "").orEmpty(),
             nedladdade = lasNedladdade(),
             mimerApiBas = prefs.getString("mimer_api_bas", "").orEmpty(),
+            mimerHarToken = !prefs.getString("mimer_api_token", "").isNullOrBlank(),
             mimerValda = prefs.getString("mimer_valda", "")
                 .orEmpty()
                 .split(',')
@@ -170,6 +177,11 @@ class KartlagerController(private val context: Context, private val scope: Corou
         ),
     )
     val state: StateFlow<KartlagerTillstand> = _state.asStateFlow()
+
+    init {
+        // Automatisk hämtning i bakgrunden vid start när Mimer-adress redan är sparad.
+        if (_state.value.mimerApiBas.isNotBlank()) hamtaMimerLager()
+    }
 
     private fun lasNedladdade(): List<NedladdadFil> = katalogDir.listFiles().orEmpty()
         .filter { it.isFile && it.name.endsWith(".pmtiles") }
@@ -187,12 +199,69 @@ class KartlagerController(private val context: Context, private val scope: Corou
     fun ar(id: String, ar: String) { katalog?.let { spara(_state.value.lista.ar(it, id, ar)) } }
     fun lage(id: String, lage: Visningslage) = spara(_state.value.lista.lage(id, lage))
 
-    /** Mimers kart-API-adress (https, separat från Lantmäteriet/Mapillary-proxyn). */
-    fun sattMimerApiBas(adress: String): Boolean {
+    /** Mimers kart-API-adress (https). Hämtar visningsrättsbesked automatiskt när adressen sparas. */
+    fun sattMimerApiBas(adress: String, omrade: Omrade? = null): Boolean {
         val p = if (adress.isBlank()) "" else Adresser.normaliseraProxy(adress) ?: return false
-        _state.update { it.copy(mimerApiBas = p) }
+        _state.update { it.copy(mimerApiBas = p, mimerFel = null) }
         prefs.edit().putString("mimer_api_bas", p).apply()
+        if (p.isNotBlank()) {
+            hamtaMimerLager(omrade)
+        } else {
+            _state.update { it.copy(mimerLager = MimerKartApi.KANDA_LAGER, mimerLaddar = false) }
+        }
         return true
+    }
+
+    /** Valfri Bearer-token mot Mimers kart-API (sparas lokalt i privat lagring, loggas aldrig). */
+    fun sattMimerToken(token: String, omrade: Omrade? = null) {
+        val ren = token.trim()
+        prefs.edit().putString("mimer_api_token", ren).apply()
+        _state.update { it.copy(mimerHarToken = ren.isNotEmpty(), mimerFel = null) }
+        if (_state.value.mimerApiBas.isNotBlank()) hamtaMimerLager(omrade)
+    }
+
+    /** Hämtar visningsrättsbesked från Mimers GET /api/map/display/layers?bbox=... (fail-closed). */
+    fun hamtaMimerLager(omrade: Omrade? = null) {
+        val adress = MimerKartApi.displayLayersAdress(_state.value.mimerApiBas, omrade)
+        if (adress == null) {
+            _state.update { it.copy(mimerFel = "Ange en giltig https-adress till Mimers kart-API först.", mimerLaddar = false) }
+            return
+        }
+        mimerJobb?.cancel()
+        _state.update { it.copy(mimerLaddar = true, mimerFel = null) }
+        val token = prefs.getString("mimer_api_token", null)
+        mimerJobb = scope.launch {
+            val hamtare = HttpsHamtare("PundarensGuide/${BuildInfo.VERSION} (privat app; se.pundaren.guide)")
+            val svar = withContext(Dispatchers.IO) { hamtare.hamtaText(adress, bearerToken = token) }
+            when (svar) {
+                is Textsvar.Text -> {
+                    runCatching { MimerKartApi.sammanforMedKatalog(MimerKartApi.parseDisplayLayers(svar.text)) }
+                        .onSuccess { lager ->
+                            val godkanda = lager.count { it.farVisas() }
+                            log("KARTLAGER Mimer visningsrätt: $godkanda av ${lager.size} lager godkända")
+                            _state.update { it.copy(mimerLager = lager, mimerLaddar = false, mimerFel = null) }
+                        }
+                        .onFailure { e ->
+                            log("KARTLAGER Mimer tolkningsfel: ${e.message}")
+                            _state.update {
+                                it.copy(
+                                    mimerLager = MimerKartApi.KANDA_LAGER,
+                                    mimerLaddar = false,
+                                    mimerFel = "Visningsrättsbeskedet kunde inte tolkas (fail-closed): ${e.message}",
+                                )
+                            }
+                        }
+                }
+                is Textsvar.Fel -> {
+                    log("KARTLAGER Mimer fel: ${svar.skal}")
+                    val text = when (svar.skal) {
+                        "HTTP 401", "HTTP 403" -> "Åtkomst nekad (${svar.skal}) – ange eller uppdatera behörighetstoken mot Mimer."
+                        else -> "Kunde inte hämta visningsrättsbesked från Mimer (${svar.skal})."
+                    }
+                    _state.update { it.copy(mimerLager = MimerKartApi.KANDA_LAGER, mimerLaddar = false, mimerFel = text) }
+                }
+            }
+        }
     }
 
     /** Slår på/av ett Mimer-lager. Lager utan fastställd visningsrätt kan inte aktiveras. */
@@ -211,17 +280,10 @@ class KartlagerController(private val context: Context, private val scope: Corou
         return true
     }
 
-    fun prova(lager: Kartlager, ar: String?, omrade: se.pundaren.guide.kartlager.Omrade, zoom: IntRange): Grindbesked =
+    fun prova(lager: Kartlager, ar: String?, omrade: Omrade, zoom: IntRange): Grindbesked =
         OfflineGrind.prova(Nedladdningsplan(lager, ar, omrade, zoom), LocalDate.now(), _state.value.proxy)
 
-    /**
-     * Laddar ner ett område för ett lager. Grinden prövas igen innan något hämtas.
-     *
-     * Nedladdningen kan aldrig fälla appen: oväntade fel blir ett meddelande, och [Pagaende] nollställs
-     * alltid. Den stoppas både med [avbrytNedladdning] och när coroutinen avbryts (AppGraph.close vid
-     * rotation eller när aktiviteten lämnas), och samma målfil kan bara skrivas av en nedladdning åt gången.
-     */
-    fun laddaNer(lager: Kartlager, ar: String?, omrade: se.pundaren.guide.kartlager.Omrade, zoom: IntRange, namn: String) {
+    fun laddaNer(lager: Kartlager, ar: String?, omrade: Omrade, zoom: IntRange, namn: String) {
         if (jobb?.isActive == true) return
         val plan = Nedladdningsplan(lager, ar, omrade, zoom)
         val tryggtNamn = namn.lowercase().map { if (it in 'a'..'z' || it in '0'..'9' || it == '-') it else '-' }.joinToString("").trim('-').ifEmpty { "omrade" }
@@ -245,7 +307,6 @@ class KartlagerController(private val context: Context, private val scope: Corou
                 }
                 text = when (r) {
                     is Nedladdningsresultat.Klar -> {
-                        // Kontroll: filen ska gå att läsa som PMTiles innan den används.
                         val ok = runCatching { PmtilesLasare(r.fil).huvud() }.isSuccess
                         if (ok) "Klart: ${r.rutor} rutor, ${r.byte / 1_000_000} MB" else "Filen gick inte att läsa och används inte"
                     }
@@ -272,6 +333,7 @@ class KartlagerController(private val context: Context, private val scope: Corou
     fun close() {
         avbryt = true
         jobb?.cancel()
+        mimerJobb?.cancel()
     }
 
     fun taBort(fil: NedladdadFil) {

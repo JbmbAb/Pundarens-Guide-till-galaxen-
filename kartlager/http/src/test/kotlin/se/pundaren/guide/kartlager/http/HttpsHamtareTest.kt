@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import se.pundaren.guide.kartlager.Hamtsvar
+import se.pundaren.guide.kartlager.Textsvar
 
 class HttpsHamtareTest {
     @Test fun `http och andra scheman nekas utan att något hämtas`() {
@@ -21,5 +22,14 @@ class HttpsHamtareTest {
         for (a in listOf("http://mimer.example/mly/nara?lat=1&lon=1", "ftp://x/y", "file:///etc/passwd")) {
             assertTrue(a, h.hamtaText(a) is se.pundaren.guide.kartlager.Textsvar.Fel)
         }
+    }
+
+    @Test
+    fun bearerTokenSkickasAldrigOverHttpOchSynsInteIFel() {
+        val h = HttpsHamtare("PundarensGuide-test/1.0")
+        val svar = h.hamtaText("http://127.0.0.1:18443/api/map/display/layers", bearerToken = "HEMLIG-TOKEN-123")
+        assertTrue(svar is Textsvar.Fel)
+        assertTrue((svar as Textsvar.Fel).skal.contains("https"))
+        assertTrue(!svar.skal.contains("HEMLIG-TOKEN-123"))
     }
 }
