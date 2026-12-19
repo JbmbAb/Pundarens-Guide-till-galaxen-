@@ -73,6 +73,8 @@ class MapController(private val context: Context, private val log: (String) -> U
     var onLongPress: (GeoPoint) -> Unit = {}
     /** Ett kort tryck på kartan. Svarar sant om trycket användes (till exempel en utritad punkt). */
     var onTap: (GeoPoint) -> Boolean = { false }
+    /** Kartans synliga utsnitt när kameran stannat (för visningsrättsstyrda Mimer-lager). */
+    var onCameraIdle: (se.pundaren.guide.kartlager.Omrade) -> Unit = {}
 
     private val density = context.resources.displayMetrics.density
 
@@ -101,6 +103,7 @@ class MapController(private val context: Context, private val log: (String) -> U
             }
             m.addOnMapLongClickListener { p -> onLongPress(GeoPoint(p.latitude, p.longitude)); true }
             m.addOnMapClickListener { p -> onTap(GeoPoint(p.latitude, p.longitude)) }
+            m.addOnCameraIdleListener { visibleArea()?.let { onCameraIdle(it) } }
             applyStart()
             applyStyle()
         }

@@ -322,6 +322,7 @@ fun GuideScreen(graph: AppGraph, map: MapController, onRequestLocation: () -> Un
         map.onFollowingChanged = { following = it }
         map.onLongPress = { point -> longPress(point) }
         map.onTap = { point -> tap(point) }
+        map.onCameraIdle = { omrade -> graph.kartlager.vidKartutsnitt(omrade) }
     }
 
     val systemNote = when (val s = status) {

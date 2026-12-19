@@ -5,6 +5,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,8 +20,8 @@ import se.pundaren.guide.kartlager.Kartlager
 import se.pundaren.guide.kartlager.Lagerlista
 import se.pundaren.guide.kartlager.Lagertyp
 import se.pundaren.guide.kartlager.Malfiler
+import se.pundaren.guide.kartlager.MimerDisplayLayer
 import se.pundaren.guide.kartlager.MimerKartApi
-import se.pundaren.guide.kartlager.MimerLager
 import se.pundaren.guide.kartlager.Nedladdning
 import se.pundaren.guide.kartlager.Nedladdningsplan
 import se.pundaren.guide.kartlager.Nedladdningsresultat
@@ -32,12 +33,11 @@ import se.pundaren.guide.kartlager.Visningslage
 import se.pundaren.guide.kartlager.http.HttpsHamtare
 import java.io.File
 import java.time.LocalDate
-import kotlin.math.abs
 
 /**
  * Ett lager som kartan ska rita, nedersta först. [kalla] är en rutmall eller pmtiles://file://…
- * [vektor] betyder vektorrutor (Mapillarys täckning när [sourceLayer] är null, eller ett
- * visningsrättsgodkänt MVT-lager från Mimers kart-API när [sourceLayer] är satt).
+ * [vektor] betyder vektorrutor (Mapillarys täckning). [geoJson] betyder ett visningsrättsgodkänt
+ * GeoJSON-lager direkt från Mimers kart-API (ritas med GeoJsonSource under sanningsdatan).
  */
 data class Rasterlager(
     val id: String,
@@ -47,7 +47,7 @@ data class Rasterlager(
     val maxZoom: Int,
     val opacitet: Float,
     val vektor: Boolean = false,
-    val sourceLayer: String? = null,
+    val geoJson: String? = null,
     val farg: String? = null,
 )
 
@@ -66,16 +66,16 @@ data class KartlagerTillstand(
     val meddelande: String? = null,
     val mimerApiBas: String = "",
     val mimerHarToken: Boolean = false,
-    val mimerLager: List<MimerLager> = MimerKartApi.KANDA_LAGER,
+    val mimerLager: List<MimerDisplayLayer> = emptyList(),
     val mimerValda: Set<String> = emptySet(),
     val mimerLaddar: Boolean = false,
     val mimerFel: String? = null,
 ) {
     /**
-     * Det som ska ritas: påslagna lager som går att visa just nu (online med adress, eller fil som finns).
+     * Det som ska ritas: påslagna lager som går att visa just nu.
      * Under [navigering] tas lager med en visare (Mapillary) bort: Mapillarys villkor förbjuder användning
-     * tillsammans med sväng-för-sväng-vägledning. Mimer-lager ritas bara om visningsrätten är fastställd
-     * (fail-closed) och alltid under sanningsdatan.
+     * tillsammans med sväng-för-sväng-vägledning. Mimer-lager ritas direkt från serverns GeoJSON bara
+     * när serverns status är SHOWN med upphov och geometri (fail-closed), alltid under sanningsdatan.
      */
     fun rasterlager(idag: LocalDate, navigering: Boolean = false): List<Rasterlager> {
         val katalogLager = katalog?.let { k ->
@@ -97,19 +97,17 @@ data class KartlagerTillstand(
         val godkandaMimer = mimerLager
             .filter { it.id in mimerValda && it.farVisas() }
             .mapNotNull { l ->
-                MimerKartApi.rutMall(mimerApiBas, l.relativVag)?.let { mall ->
-                    Rasterlager(
-                        id = l.id,
-                        kalla = mall,
-                        online = true,
-                        minZoom = l.minZoom,
-                        maxZoom = l.maxZoom,
-                        opacitet = 0.85f,
-                        vektor = l.vektor,
-                        sourceLayer = l.sourceLayer,
-                        farg = l.farg ?: mimerFarg(l.id),
-                    )
-                }
+                val gj = l.geoJson ?: return@mapNotNull null
+                Rasterlager(
+                    id = "mimer-${l.id}",
+                    kalla = "mimer-geojson://${l.id}",
+                    online = false, // GeoJSON hämtas via behörighetskontrollerat HttpsHamtare, inte via MapLibre
+                    minZoom = 0,
+                    maxZoom = 22,
+                    opacitet = 0.85f,
+                    geoJson = gj,
+                    farg = l.color,
+                )
             }
 
         return katalogLager + godkandaMimer
@@ -128,20 +126,19 @@ data class KartlagerTillstand(
         val synliga = rasterlager(idag, navigering)
         val ids = synliga.map { it.id }.toSet()
         val franKatalog = katalog?.let { k -> lista.pa.filter { it.id in ids }.mapNotNull { k.lager(it.id)?.upphov } } ?: emptyList()
-        val franMimer = mimerLager.filter { it.id in ids }.mapNotNull { it.upphov }
+        val franMimer = mimerLager
+            .filter { "mimer-${it.id}" in ids && it.farVisas() }
+            .mapNotNull { l ->
+                val attr = l.attribution?.text() ?: return@mapNotNull null
+                val ver = l.versionText()
+                if (ver != null) "$attr ($ver)" else attr
+            }
         return (franKatalog + franMimer).distinct()
-    }
-
-    private companion object {
-        val MIMER_FARGER = listOf("#F59E0B", "#38BDF8", "#A78BFA", "#FB7185", "#34D399", "#F97316")
-        fun mimerFarg(id: String): String = MIMER_FARGER[abs(id.hashCode()) % MIMER_FARGER.size]
     }
 }
 
 /**
- * Kartlagren (etapp 5, ägarbeslut 2026-12-01: "Möjlighet att nyttja samtliga kartlager som är godkända
- * och tillgängliga"; online som standard, nedladdning för offline som möjlighet). Katalogen följer med
- * appen (data/kartlager/katalog.json). Valen sparas i appens privata lagring. Inget här rör sanningen:
+ * Kartlagren (etapp 5). Valen sparas i appens privata lagring. Inget här rör sanningen:
  * rutten, positionen och beskeden är desamma vilka lager som än syns.
  */
 class KartlagerController(private val context: Context, private val scope: CoroutineScope, private val log: (String) -> Unit) {
@@ -151,6 +148,8 @@ class KartlagerController(private val context: Context, private val scope: Corou
     private val katalogDir = File(context.getExternalFilesDir(null) ?: context.filesDir, "kartlager")
     private var jobb: Job? = null
     private var mimerJobb: Job? = null
+    private var mimerDebounceJobb: Job? = null
+    private var senasteOmrade: Omrade? = null
     @Volatile private var avbryt = false
 
     init {
@@ -178,11 +177,6 @@ class KartlagerController(private val context: Context, private val scope: Corou
     )
     val state: StateFlow<KartlagerTillstand> = _state.asStateFlow()
 
-    init {
-        // Automatisk hämtning i bakgrunden vid start när Mimer-adress redan är sparad.
-        if (_state.value.mimerApiBas.isNotBlank()) hamtaMimerLager()
-    }
-
     private fun lasNedladdade(): List<NedladdadFil> = katalogDir.listFiles().orEmpty()
         .filter { it.isFile && it.name.endsWith(".pmtiles") }
         .mapNotNull { f -> f.name.substringBefore("__").takeIf { it.isNotEmpty() }?.let { NedladdadFil(it, f, f.name.substringAfter("__").removeSuffix(".pmtiles"), f.length()) } }
@@ -199,15 +193,31 @@ class KartlagerController(private val context: Context, private val scope: Corou
     fun ar(id: String, ar: String) { katalog?.let { spara(_state.value.lista.ar(it, id, ar)) } }
     fun lage(id: String, lage: Visningslage) = spara(_state.value.lista.lage(id, lage))
 
-    /** Mimers kart-API-adress (https). Hämtar visningsrättsbesked automatiskt när adressen sparas. */
+    /**
+     * Anropas när kartan har rört sig klart (camera idle). Uppdaterar Mimer-lagren för kartans
+     * aktuella utsnitt med 600 ms fördröjning — bara när användaren har ställt in Mimers kart-API.
+     */
+    fun vidKartutsnitt(omrade: Omrade) {
+        senasteOmrade = omrade
+        if (_state.value.mimerApiBas.isBlank()) return
+        mimerDebounceJobb?.cancel()
+        mimerDebounceJobb = scope.launch {
+            delay(600)
+            hamtaMimerLager(omrade)
+        }
+    }
+
+    /** Mimers kart-API-adress (https). Hämtar direkt för kartans aktuella utsnitt när adressen sparas. */
     fun sattMimerApiBas(adress: String, omrade: Omrade? = null): Boolean {
         val p = if (adress.isBlank()) "" else Adresser.normaliseraProxy(adress) ?: return false
         _state.update { it.copy(mimerApiBas = p, mimerFel = null) }
         prefs.edit().putString("mimer_api_bas", p).apply()
         if (p.isNotBlank()) {
-            hamtaMimerLager(omrade)
+            hamtaMimerLager(omrade ?: senasteOmrade)
         } else {
-            _state.update { it.copy(mimerLager = MimerKartApi.KANDA_LAGER, mimerLaddar = false) }
+            mimerDebounceJobb?.cancel()
+            mimerJobb?.cancel()
+            _state.update { it.copy(mimerLager = emptyList(), mimerLaddar = false) }
         }
         return true
     }
@@ -217,12 +227,17 @@ class KartlagerController(private val context: Context, private val scope: Corou
         val ren = token.trim()
         prefs.edit().putString("mimer_api_token", ren).apply()
         _state.update { it.copy(mimerHarToken = ren.isNotEmpty(), mimerFel = null) }
-        if (_state.value.mimerApiBas.isNotBlank()) hamtaMimerLager(omrade)
+        if (_state.value.mimerApiBas.isNotBlank()) hamtaMimerLager(omrade ?: senasteOmrade)
     }
 
-    /** Hämtar visningsrättsbesked från Mimers GET /api/map/display/layers?bbox=... (fail-closed). */
+    /** Hämtar GeoJSON och visningsrättsbesked från Mimers GET /api/map/display/layers för kartans aktuella utsnitt. */
     fun hamtaMimerLager(omrade: Omrade? = null) {
-        val adress = MimerKartApi.displayLayersAdress(_state.value.mimerApiBas, omrade)
+        val aktuellt = omrade ?: senasteOmrade
+        if (aktuellt == null) {
+            _state.update { it.copy(mimerFel = "Väntar på kartans aktuella utsnitt.", mimerLaddar = false) }
+            return
+        }
+        val adress = MimerKartApi.displayLayersAdress(_state.value.mimerApiBas, aktuellt)
         if (adress == null) {
             _state.update { it.copy(mimerFel = "Ange en giltig https-adress till Mimers kart-API först.", mimerLaddar = false) }
             return
@@ -235,17 +250,17 @@ class KartlagerController(private val context: Context, private val scope: Corou
             val svar = withContext(Dispatchers.IO) { hamtare.hamtaText(adress, bearerToken = token) }
             when (svar) {
                 is Textsvar.Text -> {
-                    runCatching { MimerKartApi.sammanforMedKatalog(MimerKartApi.parseDisplayLayers(svar.text)) }
+                    runCatching { MimerKartApi.parseDisplayLayers(svar.text) }
                         .onSuccess { lager ->
                             val godkanda = lager.count { it.farVisas() }
-                            log("KARTLAGER Mimer visningsrätt: $godkanda av ${lager.size} lager godkända")
+                            log("KARTLAGER Mimer: $godkanda av ${lager.size} lager visningsklara i utsnittet")
                             _state.update { it.copy(mimerLager = lager, mimerLaddar = false, mimerFel = null) }
                         }
                         .onFailure { e ->
                             log("KARTLAGER Mimer tolkningsfel: ${e.message}")
                             _state.update {
                                 it.copy(
-                                    mimerLager = MimerKartApi.KANDA_LAGER,
+                                    mimerLager = emptyList(),
                                     mimerLaddar = false,
                                     mimerFel = "Visningsrättsbeskedet kunde inte tolkas (fail-closed): ${e.message}",
                                 )
@@ -256,15 +271,15 @@ class KartlagerController(private val context: Context, private val scope: Corou
                     log("KARTLAGER Mimer fel: ${svar.skal}")
                     val text = when (svar.skal) {
                         "HTTP 401", "HTTP 403" -> "Åtkomst nekad (${svar.skal}) – ange eller uppdatera behörighetstoken mot Mimer."
-                        else -> "Kunde inte hämta visningsrättsbesked från Mimer (${svar.skal})."
+                        else -> "Kunde inte hämta kartlager från Mimer (${svar.skal})."
                     }
-                    _state.update { it.copy(mimerLager = MimerKartApi.KANDA_LAGER, mimerLaddar = false, mimerFel = text) }
+                    _state.update { it.copy(mimerLager = emptyList(), mimerLaddar = false, mimerFel = text) }
                 }
             }
         }
     }
 
-    /** Slår på/av ett Mimer-lager. Lager utan fastställd visningsrätt kan inte aktiveras. */
+    /** Slår på/av ett Mimer-lager. Bara lager med SHOWN + upphov + GeoJSON kan aktiveras. */
     fun vaxlaMimer(id: String, pa: Boolean) {
         if (pa && _state.value.mimerLager.none { it.id == id && it.farVisas() }) return
         val nya = if (pa) _state.value.mimerValda + id else _state.value.mimerValda - id
@@ -329,10 +344,11 @@ class KartlagerController(private val context: Context, private val scope: Corou
 
     fun avbrytNedladdning() { avbryt = true }
 
-    /** Anropas från AppGraph.close: en pågående nedladdning stoppas vid nästa ruta. */
+    /** Anropas från AppGraph.close: stoppar pågående hämtningar. */
     fun close() {
         avbryt = true
         jobb?.cancel()
+        mimerDebounceJobb?.cancel()
         mimerJobb?.cancel()
     }
 

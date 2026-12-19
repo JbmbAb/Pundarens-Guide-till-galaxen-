@@ -215,9 +215,9 @@ private fun MimerKartApiSektion(s: KartlagerTillstand, kartlager: KartlagerContr
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("Mimer kart-API (visningsrättsstyrt)", color = GuideColors.OnSurface, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Text("Mimer kart-API (GeoJSON)", color = GuideColors.OnSurface, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                 Text(
-                    "Hämtar visningsrättsbesked automatiskt från /api/map/display/layers. Lager som Mimer godkänner blir påslagbara direkt.",
+                    "Hämtar GeoJSON, visningsrättsbesked, dataversion och upphov från /api/map/display/layers för kartans aktuella utsnitt.",
                     color = GuideColors.OnSurfaceVariant, fontSize = 12.sp,
                 )
             }
@@ -254,12 +254,25 @@ private fun MimerKartApiSektion(s: KartlagerTillstand, kartlager: KartlagerContr
             }
         }
         s.mimerFel?.let { Text(it, color = GuideColors.Error, fontSize = 13.sp) }
+        if (s.mimerApiBas.isNotBlank() && s.mimerLager.isEmpty() && !s.mimerLaddar && s.mimerFel == null) {
+            Text("Flytta kartan eller tryck Uppdatera för att hämta lager för aktuellt utsnitt.", color = GuideColors.OnSurfaceVariant, fontSize = 12.sp)
+        }
         for (l in s.mimerLager) {
+            val detaljer = buildList {
+                if (l.farVisas()) {
+                    add("${l.featureCount} objekt" + if (l.truncated) " (begränsat)" else "")
+                    l.versionText()?.let { add("v $it") }
+                    l.attribution?.text()?.let { add(it) }
+                } else {
+                    add(l.statusSv.ifBlank { l.status })
+                    l.versionText()?.let { add("v $it") }
+                }
+            }.joinToString(" · ")
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(l.titel, color = GuideColors.OnSurface, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Text(l.labelSv, color = GuideColors.OnSurface, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                     Text(
-                        "${l.kalla} · ${if (l.farVisas()) (l.upphov ?: "visningsrätt fastställd") else l.statusSv}",
+                        detaljer,
                         color = if (l.farVisas()) GuideColors.OnSurfaceVariant else GuideColors.Warm,
                         fontSize = 12.sp,
                     )

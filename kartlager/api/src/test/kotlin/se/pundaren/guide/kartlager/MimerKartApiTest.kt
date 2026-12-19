@@ -2,6 +2,7 @@ package se.pundaren.guide.kartlager
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -9,56 +10,67 @@ import org.junit.Test
 
 class MimerKartApiTest {
     @Test
-    fun rutMallKraverHttpsOchTillatenApiTilesVag() {
-        assertEquals(
-            "https://mimer.tail20d3ce.ts.net/api/tiles/sgu/jordarter/{z}/{x}/{y}.pbf",
-            MimerKartApi.rutMall("https://mimer.tail20d3ce.ts.net/", "/api/tiles/sgu/jordarter/{z}/{x}/{y}.pbf"),
-        )
-        assertNull(MimerKartApi.rutMall("http://127.0.0.1:55435", "/api/tiles/sgu/jordarter/{z}/{x}/{y}.pbf"))
-        assertNull(MimerKartApi.rutMall("https://mimer.tail20d3ce.ts.net", "/postgis/tiles/public.vagar/{z}/{x}/{y}.mvt"))
-        assertNull(MimerKartApi.rutMall("https://mimer.tail20d3ce.ts.net", "/api/tiles/../secret/{z}/{x}/{y}.pbf"))
-    }
-
-    @Test
-    fun displayLayersAdressKrympsInomMimersMaxgrans() {
+    fun displayLayersAdressAnvanderAktuelltUtsnittOchKlampasInomMaxgrans() {
+        // Stort utsnitt runt Mora krymps kring mittpunkten (61.0, 14.5) till högst 0.1° lat × 0.2° lng.
         val url = MimerKartApi.displayLayersAdress(
             "https://mimer.tail20d3ce.ts.net:8443/",
-            Omrade(syd = 60.0, vast = 13.0, nord = 62.0, ost = 16.0),
+            Omrade(syd = 60.0, vast = 13.5, nord = 62.0, ost = 15.5),
         )!!
         assertTrue(url.startsWith("https://mimer.tail20d3ce.ts.net:8443/api/map/display/layers?bbox="))
-        val delar = url.substringAfter("bbox=").split(",").map { it.toDouble() }
-        assertEquals(4, delar.size)
-        assertTrue("lng span <= 0.2", delar[2] - delar[0] <= MimerKartApi.MAX_LNG_SPAN)
-        assertTrue("lat span <= 0.1", delar[3] - delar[1] <= MimerKartApi.MAX_LAT_SPAN)
-        assertNull(MimerKartApi.displayLayersAdress("http://mimer.tail20d3ce.ts.net"))
+        val b = url.substringAfter("bbox=").split(",").map { it.toDouble() }
+        assertEquals(4, b.size)
+        assertEquals(14.5, (b[0] + b[2]) / 2.0, 1e-4)
+        assertEquals(61.0, (b[1] + b[3]) / 2.0, 1e-4)
+        assertTrue("lng span <= 0.2", b[2] - b[0] <= MimerKartApi.MAX_LNG_SPAN)
+        assertTrue("lat span <= 0.1", b[3] - b[1] <= MimerKartApi.MAX_LAT_SPAN)
+
+        // Litet utsnitt behålls oförändrat kring sin mittpunkt.
+        val litet = MimerKartApi.displayLayersAdress(
+            "https://mimer.tail20d3ce.ts.net",
+            Omrade(syd = 59.30, vast = 18.00, nord = 59.34, ost = 18.08),
+        )!!
+        val lb = litet.substringAfter("bbox=").split(",").map { it.toDouble() }
+        assertEquals(18.00, lb[0], 1e-4)
+        assertEquals(59.30, lb[1], 1e-4)
+        assertEquals(18.08, lb[2], 1e-4)
+        assertEquals(59.34, lb[3], 1e-4)
+
+        // HTTP nekas.
+        assertNull(MimerKartApi.displayLayersAdress("http://mimer.tail20d3ce.ts.net", Omrade(syd = 60.0, vast = 14.0, nord = 60.05, ost = 14.05)))
     }
 
     @Test
-    fun parseDisplayLayersOchSammanforingRespekterarVisningsratt() {
+    fun parseDisplayLayersByggerGeoJsonOchBevararVersionOchUpphov() {
         val json = """
             {
               "ok": true,
               "note_sv": "Visning",
               "layers": [
                 {
-                  "id": "jordarter",
-                  "label_sv": "Jordarter (SGU)",
+                  "id": "naturreservat",
+                  "label_sv": "Naturreservat",
                   "group": "environment",
                   "color": "#34D399",
-                  "relation": "governed.sgu_jordarter",
+                  "relation": "governed.nvr_naturreservat",
                   "status": "SHOWN",
                   "status_sv": "Visas",
-                  "version_hash": "abc123",
+                  "version_hash": "abcdef1234567890",
                   "release_label": "2026-12",
                   "attribution": {
-                    "publisher": "SGU",
+                    "publisher": "Naturvårdsverket",
                     "licence_name": "CC0",
                     "licence_url": "https://creativecommons.org/publicdomain/zero/1.0/",
-                    "source_url": "https://www.sgu.se/"
+                    "source_url": "https://www.naturvardsverket.se/"
                   },
                   "feature_count": 1,
                   "truncated": false,
-                  "features": [{"type": "Feature"}]
+                  "features": [
+                    {
+                      "type": "Feature",
+                      "geometry": {"type": "Point", "coordinates": [14.62, 61.12]},
+                      "properties": {"namn": "Testreservat"}
+                    }
+                  ]
                 },
                 {
                   "id": "fastighet",
@@ -74,51 +86,81 @@ class MimerKartApiTest {
                   "feature_count": 0,
                   "truncated": false,
                   "features": []
+                },
+                {
+                  "id": "byggnad",
+                  "label_sv": "Byggnader",
+                  "group": "buildings",
+                  "color": "#38BDF8",
+                  "relation": "governed.lm_byggnad",
+                  "status": "EMPTY",
+                  "status_sv": "Inga objekt i utsnittet",
+                  "version_hash": "9988776655",
+                  "release_label": null,
+                  "attribution": {
+                    "publisher": "Lantmäteriet",
+                    "licence_name": "CC BY 4.0"
+                  },
+                  "feature_count": 0,
+                  "truncated": false,
+                  "features": []
                 }
               ]
             }
         """.trimIndent()
 
-        val parsed = MimerKartApi.parseDisplayLayers(json)
-        assertEquals(2, parsed.size)
-        assertEquals(VisningsrattStatus.FASTSTALLD, parsed[0].visningsratt())
-        assertEquals(VisningsrattStatus.EJ_FASTSTALLD, parsed[1].visningsratt())
+        val lager = MimerKartApi.parseDisplayLayers(json)
+        assertEquals(3, lager.size)
 
-        val katalog = MimerKartApi.sammanforMedKatalog(parsed)
-        val jord = katalog.first { it.id == "mimer-sgu-jordarter" }
-        val fast = katalog.first { it.id == "mimer-lm-fastighet" }
-        assertTrue(jord.farVisas())
-        assertEquals("SGU · CC0", jord.upphov)
+        val nvr = lager[0]
+        assertTrue(nvr.farVisas())
+        assertEquals(VisningsrattStatus.FASTSTALLD, nvr.visningsratt())
+        assertEquals("Naturvårdsverket · CC0", nvr.attribution?.text())
+        assertEquals("2026-12 · abcdef12", nvr.versionText())
+        assertNotNull(nvr.geoJson)
+        assertTrue(nvr.geoJson!!.contains("FeatureCollection"))
+        assertTrue(nvr.geoJson!!.contains("Testreservat"))
+
+        val fast = lager[1]
         assertFalse(fast.farVisas())
+        assertEquals(VisningsrattStatus.EJ_FASTSTALLD, fast.visningsratt())
+        assertNull(fast.geoJson)
+
+        val bygg = lager[2]
+        assertFalse(bygg.farVisas())
+        assertEquals("99887766", bygg.versionText())
+        assertNull(bygg.geoJson)
     }
 
     @Test
-    fun shownUtanAttributionEllerTrasigJsonAvvisas() {
+    fun shownUtanAttributionEllerFeaturesEllerTrasigJsonAvvisas() {
         val utanAttr = """
             {
               "ok": true,
               "layers": [{
-                "id": "jordarter",
-                "label_sv": "Jordarter",
+                "id": "nvr",
+                "label_sv": "Naturreservat",
                 "status": "SHOWN",
                 "attribution": null,
                 "features": [{"type": "Feature"}]
               }]
             }
         """.trimIndent()
+        val utanFeatures = """
+            {
+              "ok": true,
+              "layers": [{
+                "id": "nvr",
+                "label_sv": "Naturreservat",
+                "status": "SHOWN",
+                "attribution": {"publisher": "NV", "licence_name": "CC0"},
+                "features": []
+              }]
+            }
+        """.trimIndent()
         assertThrows(MimerKartFel::class.java) { MimerKartApi.parseDisplayLayers(utanAttr) }
+        assertThrows(MimerKartFel::class.java) { MimerKartApi.parseDisplayLayers(utanFeatures) }
         assertThrows(MimerKartFel::class.java) { MimerKartApi.parseDisplayLayers("""{"ok": false, "layers": []}""") }
         assertThrows(MimerKartFel::class.java) { MimerKartApi.parseDisplayLayers("inte json") }
-    }
-
-    @Test
-    fun visningsrattArFailClosed() {
-        assertEquals(VisningsrattStatus.FASTSTALLD, MimerKartApi.tolkaVisningsratt("ESTABLISHED"))
-        assertEquals(VisningsrattStatus.EJ_FASTSTALLD, MimerKartApi.tolkaVisningsratt("DISPLAY_RIGHTS_NOT_ESTABLISHED"))
-        assertEquals(VisningsrattStatus.EJ_TOLKBAR, MimerKartApi.tolkaVisningsratt("DISPLAY_RIGHTS_UNRESOLVED"))
-        assertEquals(VisningsrattStatus.OKAND, MimerKartApi.tolkaVisningsratt(null))
-        for (lager in MimerKartApi.KANDA_LAGER) {
-            assertFalse("Lager ${lager.id} måste starta fail-closed", lager.farVisas())
-        }
     }
 }
